@@ -25,6 +25,20 @@ fi
 echo "=== 命中计数（前 5） ==="
 iptables -nvL ccb_out 2>/dev/null | awk '$1 ~ /^[0-9]+$/ && $2 ~ /^[0-9]+$/ && ($1+$2) > 0 {print}' | head -5
 
+echo "=== 上传候选（最近 10 条） ==="
+CAND=/data/adb/ccb-candidates.tsv
+if [ -f "$CAND" ]; then
+  echo "候选总数: $(wc -l < "$CAND")"
+  awk -F'|' '{print "  "$2" "$3" -> "$4":"$5"/"$6" 上传"$7"B 命中"$8}' "$CAND" | tail -n 10
+else
+  echo "  无候选（DETECT_ENABLE=0 或尚未采样）"
+fi
+echo "  确认拦截: su -c 'sh /data/adb/modules/coloros-cloud-block/ccb-promote.sh <IP>'"
+
+echo "=== 侦察进程 ==="
+dp=$(cat /data/local/tmp/ccb-detect.pid 2>/dev/null)
+[ -n "$dp" ] && kill -0 "$dp" 2>/dev/null && echo "运行中 pid=$dp" || echo "未运行"
+
 echo "=== 刷新进程 ==="
 p=$(cat "$PIDF" 2>/dev/null)
 [ -n "$p" ] && kill -0 "$p" 2>/dev/null && echo "运行中 pid=$p" || echo "未运行"

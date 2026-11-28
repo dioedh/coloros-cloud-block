@@ -1,5 +1,5 @@
 #!/system/bin/sh
-# coloros-cloud-block 启动脚本：建链、灌规则、起自动刷新（v1.1.0）
+# coloros-cloud-block 启动脚本：建链、灌规则、起自动刷新（v1.1.1）
 
 MODDIR=${0%/*}
 [ "$MODDIR" = "$0" ] && MODDIR=/data/adb/modules/coloros-cloud-block
@@ -7,6 +7,12 @@ CFG="$MODDIR/config.conf"
 CLEAN=/data/adb/ccb.conf.lf
 LOG=/data/adb/ccb.log
 IPF=/data/adb/ccb-ips
+DYN=/data/adb/ccb-dyn
+DYN_N=/data/adb/ccb-dyn.new
+DYN_CUR=/data/adb/ccb-dyn.cur
+EXTRA=/data/adb/ccb-extra
+CAND=/data/adb/ccb-candidates.tsv
+DPID=/data/local/tmp/ccb-detect.pid
 STAT=/data/adb/ccb-status
 PIDF=/data/local/tmp/ccb-refresh.pid
 BBNS=/data/adb/magisk/busybox
@@ -90,7 +96,7 @@ ensure_chains() {
   fi
 }
 
-# 汇总候选 IP（静态 + 动态解析）并排序去重
+# 汇总候选 IP（静态 + 本轮动态解析 + 上一轮动态缓存）并排序去重
 collect_ips() {
   : > "$IPF"
   for ip in $STATIC_IPS; do
@@ -98,12 +104,60 @@ collect_ips() {
     skip_ip "$ip" && continue
     echo "$ip" >> "$IPF"
   done
+  # 用户从候选表确认后写入的追加名单
+  if [ -f "$EXTRA" ]; then
+    while read -r ip; do
+      [ -z "$ip" ] && continue
+      skip_ip "$ip" && continue
+      echo "$ip" >> "$IPF"
+    done < "$EXTRA"
+  fi
+  : > "$DYN_CUR"
   if [ "$DYNAMIC_ENABLE" = 1 ]; then
     for h in $DYNAMIC_DOMAINS; do
       for ip in $(resolve "$h"); do
-        skip_ip "$ip" || echo "$ip" >> "$IPF"
+        skip_ip "$ip" || echo "$ip" >> "$DYN_CUR"
       done
     done
+  fi
+  sort -u "$DYN_CUR" > "$DYN_CUR.u" 2>/dev/null && mv "$DYN_CUR.u" "$DYN_CUR"
+  sticky=0
+  dyn_total=$(wc -l < "$DYN_CUR" 2>/dev/null); dyn_total=${dyn_total:-0}
+  if [ "$DYNAMIC_ENABLE" = 1 ]; then
+    sh_=${DYNAMIC_STICKY_HOURS:-24}
+    case "$sh_" in ''|*[!0-9]*) sh_=24 ;; esac
+    if [ "$sh_" -gt 0 ] 2>/dev/null; then
+      now=$(date +%s); ttl=$((sh_ * 3600))
+      : > "$DYN_N"
+      if [ -f "$DYN" ]; then
+        while read -r cip cts; do
+          [ -z "$cip" ] && continue
+          if cut -d' ' -f1 "$DYN_CUR" | grep -qxF "$cip"; then
+            echo "$cip $now" >> "$DYN_N"
+          else
+            age=$((now - ${cts:-0}))
+            if [ "$age" -lt "$ttl" ] 2>/dev/null; then
+              echo "$cip $cts" >> "$DYN_N"
+              echo "$cip" >> "$DYN_CUR"
+              sticky=$((sticky+1))
+            fi
+          fi
+        done < "$DYN"
+      fi
+      while read -r ip; do
+        [ -z "$ip" ] && continue
+        cut -d' ' -f1 "$DYN_N" | grep -qxF "$ip" || echo "$ip $now" >> "$DYN_N"
+      done < "$DYN_CUR"
+      sort -u "$DYN_CUR" > "$DYN_CUR.u" 2>/dev/null && mv "$DYN_CUR.u" "$DYN_CUR"
+      mv "$DYN_N" "$DYN" 2>/dev/null
+      dyn_total=$(wc -l < "$DYN_CUR" 2>/dev/null); dyn_total=${dyn_total:-0}
+      [ "$sticky" -gt 0 ] && log "动态缓存保留 $sticky 条（${sh_}h 内有效）"
+    else
+      rm -f "$DYN" "$DYN_N"
+    fi
+    cat "$DYN_CUR" >> "$IPF"
+  else
+    rm -f "$DYN" "$DYN_N"
   fi
   sort -u "$IPF" > "$IPF.u" 2>/dev/null && mv "$IPF.u" "$IPF"
 }
@@ -144,7 +198,8 @@ apply_rules() {
   done < "$IPF"
 
   u=0
-  if [ -n "$BLOCK_UIDS" ] || [ "$PKG_BLOCK_ENABLE" = 1 ]; then
+  # 注意：BLOCK_UIDS 常写成多行字符串，空值时仍含换行，必须先去空白再判断
+  if [ -n "$(echo $BLOCK_UIDS)" ] || [ "$PKG_BLOCK_ENABLE" = 1 ]; then
     iptables -n -L ccb_uid >/dev/null 2>&1 || iptables -N ccb_uid 2>/dev/null
     iptables -C $CO -j ccb_uid 2>/dev/null || iptables -I $CO 1 -j ccb_uid
     iptables -F ccb_uid 2>/dev/null
@@ -165,15 +220,27 @@ apply_rules() {
     iptables -F ccb_uid 2>/dev/null; iptables -X ccb_uid 2>/dev/null
   fi
 
+  # 侦察链：只计数不丢包，挂在 ccb_out 末尾（RETURN 回原链继续）
+  if [ "$DETECT_ENABLE" = 1 ]; then
+    iptables -n -L ccb_detect >/dev/null 2>&1 || iptables -N ccb_detect 2>/dev/null
+    iptables -C $CO -j ccb_detect 2>/dev/null || iptables -A $CO -j ccb_detect
+  else
+    iptables -D $CO -j ccb_detect 2>/dev/null
+    iptables -F ccb_detect 2>/dev/null; iptables -X ccb_detect 2>/dev/null
+  fi
+
   {
     echo "updated=$(date '+%F %T')"
     echo "v4_rules=$v4"
     echo "v6_rules=$v6"
     echo "pkg_block=$PKG_BLOCK_ENABLE"
     echo "uid_rules=$u"
+    echo "dyn_total=${dyn_total:-0}"
+    echo "dyn_sticky=$sticky"
+    echo "detect=${DETECT_ENABLE:-0}"
   } > "$STAT"
 
-  log "规则已刷新：v4=$v4 v6=$v6 整包=$PKG_BLOCK_ENABLE(u=$u)"
+  log "规则已刷新：v4=$v4 v6=$v6 整包=$PKG_BLOCK_ENABLE(u=$u) 动态=${dyn_total:-0}(缓存$sticky)"
 }
 
 refresh_loop() {
@@ -240,9 +307,7 @@ apply_rules
 rot
 log "启动完成，规则已应用"
 
-[ "$CCB_NO_LOOP" = 1 ] && exit 0
-
-if [ "$DYNAMIC_ENABLE" = 1 ]; then
+if [ "$DYNAMIC_ENABLE" = 1 ] && [ "$CCB_NO_LOOP" != 1 ]; then
   kill_dupes
   if loop_alive; then
     log "刷新进程已在运行 pid=$(loop_pid)，跳过"
@@ -251,3 +316,34 @@ if [ "$DYNAMIC_ENABLE" = 1 ]; then
     log "自动刷新已启动 pid=$(loop_pid) 间隔=${REFRESH_INTERVAL}s"
   fi
 fi
+
+# ---- 侦察进程 ----
+detect_alive() {
+  p=$(cat "$DPID" 2>/dev/null)
+  [ -n "$p" ] || return 1
+  kill -0 "$p" 2>/dev/null || return 1
+  tr '\0' ' ' < "/proc/$p/cmdline" 2>/dev/null | grep -q 'detect\.sh' || return 1
+  return 0
+}
+
+stop_detect() {
+  p=$(cat "$DPID" 2>/dev/null)
+  [ -n "$p" ] && kill -9 "$p" 2>/dev/null
+  rm -f "$DPID"
+}
+
+if [ "$DETECT_ENABLE" = 1 ]; then
+  if detect_alive; then
+    log "侦察进程已在运行 pid=$(cat "$DPID")，跳过"
+  else
+    : > "$DPID"
+    setsid sh "$MODDIR/detect.sh" >/dev/null 2>&1 &
+    sleep 1
+    log "侦察进程已启动 pid=$(cat "$DPID") 间隔=${DETECT_INTERVAL:-60}s"
+  fi
+else
+  stop_detect
+fi
+
+# 单次模式（热加载/测试）在侦察处理完后再退出
+[ "$CCB_NO_LOOP" = 1 ] && exit 0

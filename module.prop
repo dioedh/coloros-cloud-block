@@ -1,6 +1,6 @@
 id=coloros-cloud-block
 name=ColorOS 云控去除模块
-version=v1.1.0
-versionCode=6
+version=v1.2.0
+versionCode=8
 author=Delete&
-description=按「域名动态解析 + 静态 IP + 按 uid 断网」拦截 ColorOS/OPPO 云控下发与统计上报（含 DCS 采集与上报网关），自建 iptables 链，不碰 /system/etc/hosts、不改系统分区，卸载即恢复。配置见 config.conf。
+description=按「域名动态解析 + 静态 IP + 按 uid 断网」拦截 ColorOS/OPPO 云控下发与统计上报（含 DCS 采集与上报网关），并可选侦察新上传目标；自建 iptables 链，不碰 /system/etc/hosts、不改系统分区，卸载即恢复。配置见 config.conf。
