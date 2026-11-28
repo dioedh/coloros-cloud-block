@@ -1,5 +1,5 @@
 #!/system/bin/sh
-# coloros-cloud-block 启动脚本：建链、灌规则、起自动刷新（v1.0.2）
+# coloros-cloud-block 启动脚本：建链、灌规则、起自动刷新（v1.1.0）
 
 MODDIR=${0%/*}
 [ "$MODDIR" = "$0" ] && MODDIR=/data/adb/modules/coloros-cloud-block
