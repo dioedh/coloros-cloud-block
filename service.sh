@@ -1,5 +1,5 @@
 #!/system/bin/sh
-# coloros-cloud-block 启动脚本：建链、灌规则、起自动刷新与侦察（v1.2.0）
+# coloros-cloud-block 启动脚本：建链、灌规则、起自动刷新、侦察与守护（v1.2.2）
 
 MODDIR=${0%/*}
 [ "$MODDIR" = "$0" ] && MODDIR=/data/adb/modules/coloros-cloud-block
@@ -13,6 +13,7 @@ DYN_CUR=/data/adb/ccb-dyn.cur
 EXTRA=/data/adb/ccb-extra
 CAND=/data/adb/ccb-candidates.tsv
 DPID=/data/local/tmp/ccb-detect.pid
+GPID=/data/local/tmp/ccb-sentinel.pid
 STAT=/data/adb/ccb-status
 PIDF=/data/local/tmp/ccb-refresh.pid
 BBNS=/data/adb/magisk/busybox
@@ -343,6 +344,34 @@ if [ "$DETECT_ENABLE" = 1 ]; then
   fi
 else
   stop_detect
+fi
+
+# ---- 守护进程（v1.2.1）----
+guard_alive() {
+  p=$(cat "$GPID" 2>/dev/null)
+  [ -n "$p" ] || return 1
+  kill -0 "$p" 2>/dev/null || return 1
+  tr '\0' ' ' < "/proc/$p/cmdline" 2>/dev/null | grep -q 'ccb-guard\.sh' || return 1
+  return 0
+}
+
+if [ "${GUARD_ENABLE:-1}" = 1 ]; then
+  if [ "$CCB_NO_LOOP" != 1 ]; then
+    if guard_alive; then
+      log "守护进程已在运行 pid=$(cat "$GPID")，跳过"
+    else
+      old=$(cat "$GPID" 2>/dev/null)
+      [ -n "$old" ] && kill -9 "$old" 2>/dev/null
+      : > "$GPID"
+      setsid sh "$MODDIR/ccb-guard.sh" >/dev/null 2>&1 &
+      sleep 1
+      log "守护进程已启动 pid=$(cat "$GPID") 间隔=${GUARD_INTERVAL:-300}s"
+    fi
+  fi
+else
+  # 关掉守护：单次模式也要生效（否则改配置后守护还会继续跑）
+  guard_alive && kill -9 "$(cat "$GPID")" 2>/dev/null
+  rm -f "$GPID"
 fi
 
 # 单次模式（热加载/测试）在侦察处理完后再退出
