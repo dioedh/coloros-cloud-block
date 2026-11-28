@@ -8,6 +8,7 @@ on:
       - 'config.conf'
       - 'service.sh'
       - 'detect.sh'
+      - 'ccb-guard.sh'
       - 'ccb-promote.sh'
       - 'uninstall.sh'
       - 'action.sh'

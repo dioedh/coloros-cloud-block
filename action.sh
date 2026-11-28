@@ -35,6 +35,15 @@ else
 fi
 echo "  确认拦截: su -c 'sh /data/adb/modules/coloros-cloud-block/ccb-promote.sh <IP>'"
 
+echo "=== 新包首次联网（v1.2.2） ==="
+NP=/data/adb/ccb-newpkgs.tsv
+if [ -f "$NP" ]; then
+  echo "观察中: $(wc -l < "$NP") 条"
+  awk -F'|' '{printf "  %s(%s) 发现=%s 首次联网=%s %s:%s\n", $2, $1, $3, $4, $5, $6}' "$NP" | tail -n 5
+else
+  echo "  无记录（NEWPKG_ENABLE=0 或尚未建立包表基线）"
+fi
+
 echo "=== 侦察进程 ==="
 dp=$(cat /data/local/tmp/ccb-detect.pid 2>/dev/null)
 [ -n "$dp" ] && kill -0 "$dp" 2>/dev/null && echo "运行中 pid=$dp" || echo "未运行"
@@ -42,6 +51,10 @@ dp=$(cat /data/local/tmp/ccb-detect.pid 2>/dev/null)
 echo "=== 刷新进程 ==="
 p=$(cat "$PIDF" 2>/dev/null)
 [ -n "$p" ] && kill -0 "$p" 2>/dev/null && echo "运行中 pid=$p" || echo "未运行"
+
+echo "=== 守护进程（v1.2.1） ==="
+gp=$(cat /data/local/tmp/ccb-sentinel.pid 2>/dev/null)
+[ -n "$gp" ] && kill -0 "$gp" 2>/dev/null && echo "运行中 pid=$gp" || echo "未运行（GUARD_ENABLE=${GUARD_ENABLE:-1}）"
 
 echo "=== 最近状态 ==="
 cat "$STAT" 2>/dev/null

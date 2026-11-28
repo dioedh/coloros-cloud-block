@@ -33,8 +33,8 @@ chain_ok() {
 }
 
 echo $$ > "$GPID"
-log "守护启动 pid=$$
-"
+log "守护启动 pid=$$"
+
 fails=0
 while :; do
   load_cfg
