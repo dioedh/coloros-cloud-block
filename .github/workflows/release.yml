@@ -10,6 +10,7 @@ on:
       - 'uninstall.sh'
       - 'action.sh'
       - 'customize.sh'
+      - 'README.md'
       - 'build.py'
 
 permissions:
