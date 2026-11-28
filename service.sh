@@ -144,15 +144,21 @@ apply_rules() {
   done < "$IPF"
 
   u=0
-  if [ "$PKG_BLOCK_ENABLE" = 1 ]; then
+  if [ -n "$BLOCK_UIDS" ] || [ "$PKG_BLOCK_ENABLE" = 1 ]; then
     iptables -n -L ccb_uid >/dev/null 2>&1 || iptables -N ccb_uid 2>/dev/null
     iptables -C $CO -j ccb_uid 2>/dev/null || iptables -I $CO 1 -j ccb_uid
     iptables -F ccb_uid 2>/dev/null
-    for p in $PKG_LIST; do
-      uid=$(pm list packages -U "$p" 2>/dev/null | awk '{print $2}' | cut -d ':' -f 2 | head -1)
-      [ -z "$uid" ] && continue
-      iptables -A ccb_uid -m owner --uid-owner "$uid" -j DROP && u=$((u+1))
+    for id in $BLOCK_UIDS; do
+      case "$id" in ''|*[!0-9]*) continue ;; esac
+      iptables -A ccb_uid -m owner --uid-owner "$id" -j DROP && u=$((u+1))
     done
+    if [ "$PKG_BLOCK_ENABLE" = 1 ]; then
+      for p in $PKG_LIST; do
+        puid=$(pm list packages -U "$p" 2>/dev/null | awk '{print $2}' | cut -d ':' -f 2 | head -1)
+        [ -z "$puid" ] && continue
+        iptables -A ccb_uid -m owner --uid-owner "$puid" -j DROP && u=$((u+1))
+      done
+    fi
   else
     # 从开改成关：摘跳转、清空并删掉空链，避免残留继续断网
     iptables -D $CO -j ccb_uid 2>/dev/null
@@ -198,7 +204,7 @@ kill_dupes() {
     [ -z "$p" ] && continue
     [ "$p" = "$keep" ] && continue
     kill -0 "$p" 2>/dev/null || continue
-    # 先 STOP 冻结循环 shell（否则杀了 sleep 它会立刻再起一个），再杀子进程，最后 -9 本体
+    # 先 STOP 冻结循环 shell（否则杀了 sleep 它会立即再起一个），再杀子进程，最后 -9 本体
     kill -STOP "$p" 2>/dev/null
     ps -A -o PID,PPID 2>/dev/null | awk -v pp="$p" '$2 == pp {print $1}' | while read -r c; do
       kill -9 "$c" 2>/dev/null
