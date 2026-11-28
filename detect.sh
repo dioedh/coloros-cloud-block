@@ -153,9 +153,9 @@ scan() {
     pid=$(echo "$line" | grep -o 'pid=[0-9]*' | head -1 | cut -d= -f2)
     [ -z "$peer" ] && continue
     [ -z "$pid" ] && continue
-    case "$peer" in \\\*:*) continue ;; esac
+    case "$peer" in \*:*) continue ;; esac
     case "$peer" in
-      \\[*\\]:*) ip=${peer#\\[}; ip=${ip%\\]*}; ip=${ip%:*};;
+      \[*\]:*) ip=${peer#\[}; ip=${ip%\]*}; ip=${ip%:*};;
       *:*) ip=${peer%:*};;
       *) continue;;
     esac
@@ -196,7 +196,7 @@ counters() {
         else if ($i == "--dport") port = $(i+1);
         else if ($i == "-p") proto = $(i+1);
       }
-      sub(/\\/32$/, "", ip);
+      sub(/\/32$/, "", ip);
       print uid sep ip sep port sep proto, c[ n ]+0
     }' > "$CNT"
 }
