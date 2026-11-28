@@ -14,10 +14,16 @@ OBS=/data/adb/ccb-detect.obs
 RAW=/data/adb/ccb-detect.raw
 CTR=/data/adb/ccb-detect.ctr
 CNT=/data/adb/ccb-detect.counters
+PKMAP=/data/adb/ccb-pkgmap
+PNEW=/data/adb/ccb-pkgmap.prev
+NPMAP=/data/adb/ccb-newpkgs.tsv
+NEWK=/data/adb/ccb-newpkg.k
 BBNS=/data/adb/magisk/busybox
 
 log() { echo "$(date '+%F %T') [detect] $*" >> "$LOG"; }
-echo $$ > "$DPID"
+# 单次模式（自检/手动采样）不写 pid 文件：写了会把常驻进程的 pid 覆盖成已退出的 pid，
+# 于是 service.sh 误判「侦察没在跑」又起一个，变成两个进程。
+[ "${DETECT_ONESHOT:-0}" = 1 ] || echo $$ > "$DPID"
 
 load_cfg() {
   [ -f "$MODDIR/config.conf" ] || return 0
@@ -50,6 +56,19 @@ watch_uids() {
     done
   fi
   cat "$UIDC" >> "$WATCH" 2>/dev/null
+  # 新包观察名单也并进来，否则名单外的新应用采样不到
+  if [ "${NEWPKG_ENABLE:-1}" = 1 ] && [ -f "$NPMAP" ]; then
+    nw=$(date +%s)
+    days=${NEWPKG_DAYS:-7}
+    case "$days" in ''|*[!0-9]*) days=7 ;; esac
+    ttl=$((days * 86400))
+    while IFS='|' read -r u p ts net ip port proto; do
+      [ -z "$u" ] && continue
+      case "$ts" in ''|*[!0-9]*) continue ;; esac
+      [ $((nw - ts)) -gt "$ttl" ] 2>/dev/null && continue
+      echo "$u" >> "$WATCH"
+    done < "$NPMAP"
+  fi
   sort -u "$WATCH" -o "$WATCH"
 }
 
@@ -58,7 +77,71 @@ pkg_of_uid() {
 }
 
 build_pkgmap() {
-  pm list packages -U 2>/dev/null | sed 's/^package://' | awk '{print $1" "$2}' > /data/adb/ccb-pkgmap 2>/dev/null
+  # 先留下上一轮的包表，再重建本轮；两轮比对才能看出「新出现的包」
+  if [ -s "$PKMAP" ]; then cp "$PKMAP" "$PNEW" 2>/dev/null; fi
+  pm list packages -U 2>/dev/null | sed 's/^package://' | awk '{print $1" "$2}' > "$PKMAP" 2>/dev/null
+}
+
+# 新包：本轮有、上一轮没有的包，记进观察表并加入监视名单
+mark_newpkgs() {
+  [ "${NEWPKG_ENABLE:-1}" = 1 ] || return 0
+  now=$(date +%s)
+  # 自检专用探针：直接造一条新包记录，不走真实比对（真实比对照依赖安装新应用）
+  if [ -n "${NEWPKG_PROBE_PKG:-}" ]; then
+    pu=${NEWPKG_PROBE_UID:-2000}
+    grep -q "^$pu|" "$NPMAP" 2>/dev/null || {
+      echo "$pu|$NEWPKG_PROBE_PKG|$now|0|||" >> "$NPMAP"
+      log "[newpkg] 探针记录 $NEWPKG_PROBE_PKG($pu)"
+    }
+  fi
+  # 首次建立基线时整机包都算「新」，没有参考价值，跳过本轮标记
+  if [ ! -s "$PNEW" ]; then
+    log "[newpkg] 包表基线已建立，本轮不标记（下一轮开始比对）"
+    return 0
+  fi
+  awk '{u=$2; sub(/uid:/,"",u); print $1"|"u}' "$PKMAP" 2>/dev/null | sort -u > "$PKMAP.k"
+  awk '{u=$2; sub(/uid:/,"",u); print $1"|"u}' "$PNEW" 2>/dev/null | sort -u > "$PNEW.k"
+  : > "$NEWK"
+  while IFS='|' read -r p u; do
+    [ -z "$u" ] && continue
+    grep -qxF "$p|$u" "$PNEW.k" 2>/dev/null || echo "$p|$u" >> "$NEWK"
+  done < "$PKMAP.k"
+  while IFS='|' read -r p u; do
+    [ -z "$u" ] && continue
+    grep -q "^$u|" "$NPMAP" 2>/dev/null && continue
+    echo "$u|$p|$now|0|||" >> "$NPMAP"
+    log "[newpkg] 发现新包 $p($u)，已加入监视名单"
+  done < "$NEWK"
+}
+
+# 首次联网：只补一次，往后同一条目不再改写
+record_newnet() {
+  u=$1; ip=$2; port=$3; proto=$4
+  now=$(date +%s)
+  awk -F'|' -v u="$u" -v now="$now" -v ip="$ip" -v port="$port" -v proto="$proto" '
+    BEGIN { sep = "|"; OFS = "|" }
+    {
+      if ($1 == u && $4 == "0") { $4 = now; $5 = ip; $6 = port; $7 = proto }
+      print $1,$2,$3,$4,$5,$6,$7
+    }' "$NPMAP" > "$NPMAP.n" 2>/dev/null && mv "$NPMAP.n" "$NPMAP" 2>/dev/null
+  nm=$(awk -F'|' -v u="$u" '$1 == u {print $2; exit}' "$NPMAP" 2>/dev/null)
+  log "[newpkg] 首次联网 ${nm:-uid$u}($u) -> $ip:$port/$proto"
+}
+
+# 观察窗口外的条目自动清掉，避免名单无限增长
+purge_newpkgs() {
+  [ "${NEWPKG_ENABLE:-1}" = 1 ] || return 0
+  [ -f "$NPMAP" ] || return 0
+  now=$(date +%s)
+  days=${NEWPKG_DAYS:-7}
+  case "$days" in ''|*[!0-9]*) days=7 ;; esac
+  ttl=$((days * 86400))
+  awk -F'|' -v now="$now" -v ttl="$ttl" '
+    BEGIN { sep = "|"; OFS = "|" }
+    {
+      if ($3 ~ /^[0-9]+$/ && (now - $3) > ttl) next
+      print $1,$2,$3,$4,$5,$6,$7
+    }' "$NPMAP" > "$NPMAP.n" 2>/dev/null && mv "$NPMAP.n" "$NPMAP" 2>/dev/null
 }
 
 # 采样：只记 uid 来自监视列表、目标不在现有黑名单的连接
@@ -70,9 +153,9 @@ scan() {
     pid=$(echo "$line" | grep -o 'pid=[0-9]*' | head -1 | cut -d= -f2)
     [ -z "$peer" ] && continue
     [ -z "$pid" ] && continue
-    case "$peer" in \*:*) continue ;; esac
+    case "$peer" in \\\*:*) continue ;; esac
     case "$peer" in
-      \[*\]:*) ip=${peer#\[}; ip=${ip%\]*}; ip=${ip%:*};;
+      \\[*\\]:*) ip=${peer#\\[}; ip=${ip%\\]*}; ip=${ip%:*};;
       *:*) ip=${peer%:*};;
       *) continue;;
     esac
@@ -87,6 +170,11 @@ scan() {
     grep -qxF "$ip" "$IPF" 2>/dev/null && continue
     [ -f "$EXTRA" ] && grep -qxF "$ip" "$EXTRA" 2>/dev/null && continue
     is_v4 "$ip" || continue
+    # 新包第一次往外连，单独记一条「首次联网」；只记一次
+    if [ "${NEWPKG_ENABLE:-1}" = 1 ] && [ -f "$NPMAP" ]; then
+      row=$(grep "^$uid|" "$NPMAP" 2>/dev/null | head -1)
+      case "$row" in *"|0|"*) record_newnet "$uid" "$ip" "$port" "$proto" ;; esac
+    fi
     echo "$uid $ip $port $proto" >> "$OBS"
   done < "$RAW"
 }
@@ -108,7 +196,7 @@ counters() {
         else if ($i == "--dport") port = $(i+1);
         else if ($i == "-p") proto = $(i+1);
       }
-      sub(/\/32$/, "", ip);
+      sub(/\\/32$/, "", ip);
       print uid sep ip sep port sep proto, c[ n ]+0
     }' > "$CNT"
 }
@@ -164,6 +252,8 @@ while :; do
   [ "${DETECT_ENABLE:-0}" = 1 ] || exit 0
   ensure_chain
   build_pkgmap
+  mark_newpkgs
+  purge_newpkgs
   watch_uids
   : > "$OBS"; : > "$RAW"
   scan tcp -tnp
