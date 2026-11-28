@@ -198,7 +198,7 @@ kill_dupes() {
     [ -z "$p" ] && continue
     [ "$p" = "$keep" ] && continue
     kill -0 "$p" 2>/dev/null || continue
-    # 先 STOP 冻结循环 shell（否则杀了 sleep 它会立即再起一个），再杀子进程，最后 -9 本体
+    # 先 STOP 冻结循环 shell（否则杀了 sleep 它会立刻再起一个），再杀子进程，最后 -9 本体
     kill -STOP "$p" 2>/dev/null
     ps -A -o PID,PPID 2>/dev/null | awk -v pp="$p" '$2 == pp {print $1}' | while read -r c; do
       kill -9 "$c" 2>/dev/null
