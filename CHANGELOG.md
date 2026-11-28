@@ -1,5 +1,23 @@
 # 更新记录
 
+## v1.2.2（2026-11-29）
+
+- 新增「新包首次联网」：`detect.sh` 每轮用 `pm list packages -U` 重建包表并保留上一轮（`/data/adb/ccb-pkgmap.prev`），两轮比对出新出现的包，写进 `/data/adb/ccb-newpkgs.tsv`（uid、包名、发现时间、首次联网时间、首个目标 IP:端口/协议）。
+- 新包 uid 临时并进监视名单，观察 `NEWPKG_DAYS`（默认 7）天；首个对外连接记 `[newpkg] 首次联网`，目标同时进候选表；超过窗口自动清掉。
+- `config.conf` 新增第 9 节：`NEWPKG_ENABLE` / `NEWPKG_DAYS`。
+- `action.sh` 增加「新包首次联网」区块（观察条数 + 最近 5 条）。
+- 修正：`detect.sh` 在单次模式（自检/手动采样）也写 pid 文件，会把常驻侦察进程的 pid 覆盖成已退出的 pid，`service.sh` 误判后又起一个，出现两个侦察进程抢同一批状态文件；现在单次模式不写 pid，热加载脚本也会先清掉多余侦察进程。
+- 修正：`action.sh` 新包区块里 awk `printf` 的换行写成裸换行，手机端 awk 会报语法错误；改为 `\n` 转义。
+- 测试：新增 2 项探针断言（新包写入观察表、日志有 `[newpkg]`）与 1 项侦察恢复断言，全量断言 24 → 27 项。
+
+## v1.2.1（2026-11-29）
+
+- 新增 `ccb-guard.sh` 守护：每 `GUARD_INTERVAL`（默认 300）秒检查 `ccb_out`/`ccb_in` 链与 OUTPUT/INPUT 跳转、刷新循环、侦察进程；连续 `GUARD_FAILS`（默认 2）次异常才调用 `service.sh` 重建，不重启手机。
+- 进程存活判定读 `/proc/<pid>/cmdline` 比对脚本名，避免 pid 复用误判；模块目录消失或 `GUARD_ENABLE=0` 时自行退出。
+- `config.conf` 新增第 8 节：`GUARD_ENABLE` / `GUARD_INTERVAL` / `GUARD_FAILS`。
+- `service.sh` 启动守护；`uninstall.sh` 停守护并清理；`action.sh` 显示守护状态。
+- 测试：断言从写死条数改成「相对本次基线」（动态 DNS 粘性缓存会让条数增长，旧断言会误报），并新增 6 项守护专项，合计 24 项。
+
 ## v1.2.0（2026-11-28）
 
 - 新增上传目标侦察（`detect.sh`）：按间隔采样 socket 表，把监视 uid 连到的新地址记进 `/data/adb/ccb-candidates.tsv`，并用只计数不丢包的 `ccb_detect` 链量上传字节；只观察，不自动封。
