@@ -23,6 +23,13 @@ if [ -f "$DPID" ]; then
   [ -n "$p" ] && kill -9 "$p" 2>/dev/null
 fi
 
+# 停守护进程（v1.2.1）
+GPID=/data/local/tmp/ccb-sentinel.pid
+if [ -f "$GPID" ]; then
+  p=$(cat "$GPID" 2>/dev/null)
+  [ -n "$p" ] && kill -9 "$p" 2>/dev/null
+fi
+
 for c in ccb_out ccb_in; do
   iptables -D OUTPUT -j "$c" 2>/dev/null
   iptables -D INPUT  -j "$c" 2>/dev/null
@@ -44,5 +51,5 @@ if command -v ip6tables >/dev/null 2>&1; then
   ip6tables -F ccb_uid 2>/dev/null; ip6tables -X ccb_uid 2>/dev/null
 fi
 
-rm -f /data/adb/ccb-ips /data/adb/ccb-status /data/adb/ccb.conf.lf /data/adb/ccb-dyn /data/adb/ccb-dyn.new /data/adb/ccb-dyn.cur /data/adb/ccb-extra /data/adb/ccb-candidates.tsv /data/adb/ccb-detect.pid /data/adb/ccb-detect-uids /data/adb/ccb-watch.tmp /data/adb/ccb-detect.obs /data/adb/ccb-detect.raw /data/adb/ccb-detect.ctr /data/adb/ccb-detect.counters /data/adb/ccb-pkgmap "$PIDF" "/data/local/tmp/ccb-detect.pid"
+rm -f /data/adb/ccb-ips /data/adb/ccb-status /data/adb/ccb.conf.lf /data/adb/ccb-dyn /data/adb/ccb-dyn.new /data/adb/ccb-dyn.cur /data/adb/ccb-extra /data/adb/ccb-candidates.tsv /data/adb/ccb-detect.pid /data/adb/ccb-detect-uids /data/adb/ccb-watch.tmp /data/adb/ccb-detect.obs /data/adb/ccb-detect.raw /data/adb/ccb-detect.ctr /data/adb/ccb-detect.counters /data/adb/ccb-pkgmap /data/adb/ccb-newpkgs.tsv /data/adb/ccb-pkgmap.prev /data/adb/ccb-newpkg.k /data/adb/ccb-pkgmap.k /data/adb/ccb-pkgmap.prev.k /data/adb/ccb.guard.cfg "$PIDF" "/data/local/tmp/ccb-detect.pid" "$GPID"
 echo "coloros-cloud-block 已卸载，规则已清理" >> "$LOG"
