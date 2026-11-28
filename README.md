@@ -64,6 +64,17 @@ META-INF/…       安装入口
 - 不要再装 coloros-report-block：断 uid 与上报网关已合并进本模块，重复安装只是多一套壳链。
 - 与本机 ghsni 代理模块无冲突：一个走 nat 表 REDIRECT，一个走 filter 表 DROP，链名也不重叠。
 
+## 发版流程（维护者）
+
+改完代码不要直接推仓库，按这条链路走：
+
+1. 跑 `ccb-release.ps1`：重新打包 → 热加载到设备 → 跑 18 项全量自检 → 打印交付说明（版本、大小、md5/sha256、自检结论）。
+2. 自检 `FAIL=0` 才算过；脚本在 `FAIL>0` 时直接报错退出，不会出交付说明。
+3. 把本地 zip 交给使用者确认；确认后再把文件推到仓库，仓库的 CI 会按 `module.prop` 的 version 自动发 Release。
+4. 仓库 CI 只能重建包，跑不了设备自检；所以「先本地自检通过、再推仓库」这一步只能由维护者保证。
+
+配套脚本：`ccb-hotload.ps1`（只热加载 + 轻量体检）、`ccb-hotload.ps1 -FullTest`（热加载 + 18 项）、`ccb-check.sh`（设备端体检）、`ccb-fulltest.sh`（设备端 18 项断言）。
+
 ## 已知局限
 
 - 对方若用自家 HTTPDNS 直连 IP，域名解析那层会漏，只能靠静态 IP 表补。
