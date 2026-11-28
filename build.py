@@ -20,6 +20,7 @@ FILES = [
     ('action.sh', 0o755),
     ('customize.sh', 0o755),
     ('README.md', 0o644),
+    ('docs/ENDPOINTS.md', 0o644),
     ('skip_mount', 0o644),
     ('META-INF/com/google/android/update-binary', 0o755),
     ('META-INF/com/google/android/updater-script', 0o644),
