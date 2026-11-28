@@ -7,6 +7,8 @@ on:
       - 'module.prop'
       - 'config.conf'
       - 'service.sh'
+      - 'detect.sh'
+      - 'ccb-promote.sh'
       - 'uninstall.sh'
       - 'action.sh'
       - 'customize.sh'

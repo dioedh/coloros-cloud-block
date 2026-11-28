@@ -13,6 +13,8 @@ FILES = [
     ('module.prop', 0o644),
     ('config.conf', 0o644),
     ('service.sh', 0o755),
+    ('detect.sh', 0o755),
+    ('ccb-promote.sh', 0o755),
     ('uninstall.sh', 0o755),
     ('action.sh', 0o755),
     ('customize.sh', 0o755),

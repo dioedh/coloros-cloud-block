@@ -1,5 +1,15 @@
 # 更新记录
 
+## v1.2.0（2026-11-28）
+
+- 新增上传目标侦察（`detect.sh`）：按间隔采样 socket 表，把监视 uid 连到的新地址记进 `/data/adb/ccb-candidates.tsv`，并用只计数不丢包的 `ccb_detect` 链量上传字节；只观察，不自动封。
+- 新增 `ccb-promote.sh`：把确认过的候选 IP 写进 `/data/adb/ccb-extra` 并立即重建规则，`ccb_out` 追加拦截。
+- `config.conf` 新增第 7 节：`DETECT_ENABLE` / `DETECT_INTERVAL` / `DETECT_MAX` / `DETECT_TTL_DAYS` / `DETECT_UIDS` / `DETECT_PKGS`。
+- `action.sh` 增加候选列表与侦察进程状态；`uninstall.sh` 增加停侦察进程、删 `ccb_detect` 链、清候选与缓存文件。
+- 修正：`CCB_NO_LOOP=1` 原先在侦察段之前退出，导致热加载后 `detect=1` 但进程没起来；现在单次模式也会启停侦察。
+- 修正：手机端 toybox awk 对同一行多个 `"|"` 拼接会报 `non-terminated string`，改为 `sep` 变量与 `OFS` 拼接，候选的字节与命中计数恢复正常更新。
+- 修正：包名映射去掉 `pm list packages -U` 输出里的 `package:` 前缀。
+
 ## v1.1.0（2026-11-28）
 
 - 合并原「ColorOS 上报阻断模块」（`coloros-report-block`）：一份模块同时管云控下发与统计上报，不再需要单独安装上报模块。
