@@ -1,5 +1,53 @@
 # 更新记录
 
+## v1.2.15（2026-11-29）
+
+- 新增 `DISCLAIMER.md`（免责声明与研究说明），README 顶部加摘要与链接；标题与开头改为「远程风控机制研究」表述。
+- 无功能改动：规则、链、配置项、脚本逻辑与 v1.2.14 完全一致。
+
+## v1.2.14（2026-11-29）
+
+- 统计口径统一成 `DROP|REJECT`：action 面板、状态文件 `v4_rules/v6_rules`、上一轮命中日志都不再把 REJECT 模式显示为 0（此前面板 `出站 DROP: 0`、状态 `v4_rules=0`，实际链里有 29 条 REJECT）。
+- 修 `/proc/<pid>/cmdline` 读取卡死：被检查 pid 恰好退出后，`tr < /proc/.../cmdline` 会一直不返回（实测把 `service.sh` 和整轮自检挂住），全部改成 `cat ... | tr ...` 管道写法，进程没了立刻 EOF。
+- `uninstall.sh` 补清侦察锁目录 `/data/adb/ccb-detect.lock`；`ccb-check.sh` 全部 iptables 调用补 `-w 5`，不再因抢锁误报"链缺失"。
+- `ccb-fulltest.sh` 去掉调试用的 `sh -x` 与 `DBG` 输出，不再往设备写 70KB trace。
+
+## v1.2.13（2026-11-29）
+
+- 修 v1.2.12 引入的跳转重复缺陷：`-C` 在锁被占时返回 4（不是 1），旧写法把它当「规则不存在」又去 `-A`，`service.sh` / `detect.sh` / `guard` 每轮都加，实测堆到 `OUTPUT -j ccb_out` 31 条、`OUTPUT -j ccb6_out` 31 条、`ccb_out -j ccb_detect` 6 条。
+- 新增 `jump_unique`：先把重复跳转删到 ≤1 条，再用 `-C` 判断（0 已存在 / 4 锁忙本轮不动 / 1 不存在才添加），所有跳转改走它；计数规则 `add_rule` 同样只在 rc=1 时添加。
+- 启动即自愈：`ensure_chains` 每轮调用 `jump_unique`，已堆积的重复跳转会被自动收敛到一条。
+
+## v1.2.12（2026-11-29）
+
+- 与其它会改 iptables 的模块（实测 AdGuard Home 模块 `/data/adb/agh`）共存修补：所有 `iptables`/`ip6tables` 调用统一走 `ipw` 包装，带 `-w 5` 锁等待，遇到锁被占（退出码 4）再重试一次；对方每 5 秒做一次规则自检，抢锁很频繁，原来不带超时会无限排队。
+- 守护增加「规则数量核对」：按 `/data/adb/ccb-ips` 的条数核对 `ccb_out` 里的 DROP 数量，少一条就计一次异常，连续两次直接重建，避免锁争用导致规则只灌进去一部分而无人发现。
+- `customize.sh` 安装提示改成从 `module.prop` 读版本号，不再写死老版本。
+- 自检脚本里的 `iptables` 调用也全部带 `-w 5`，避免被别人的锁拖死整轮自检。
+
+## v1.2.11（2026-11-29）
+
+- 新增宣传入口：`config.conf` 加 `REPO_OPEN` / `REPO_URL`。`REPO_OPEN=1` 时点面具里的「操作」按钮直接用浏览器打开仓库页；默认 0，按钮照常显示状态面板，仓库地址只在面板末尾显示一行。面具的 Action 输出是纯文本、链接点不动，所以只能做成「整颗按钮直接跳转」。
+
+## v1.2.10（2026-11-29）
+
+- 侦察计数规则改成只按 `uid + 目的 IP` 匹配（去掉 `-p` / `--dport`）。原来同一 IP 换端口会被拆成多条候选、每条各自累计字节，谁也到不了晋升阈值；现在换多少端口都累计在一行。候选表 key 同步归一成 `uid|IP`，端口/协议列写 `*`，旧表就地合并、不丢历史字节。
+- 新增 `ccb6_detect`：v6 侧的候选也挂计数规则（`-d IP/128`），`scan` 接受 v6 目标；计数器同时读 v4/v6 两条链，按 `uid|IP` 汇总后再比对阈值。
+- 新增规则同步：候选过期或被手动删掉后，对应计数规则同轮摘除；老的分端口规则自动换成一条 `uid+IP` 规则。此前过期候选的规则会一直留在链上占槽位。
+- 自动晋升改为默认关（`DETECT_AUTOPROMOTE=0`）。原因是晋升是整机按 IP 封，误伤共用 CDN 的代价高于漏拦；实测自己 shell 下载 GitHub 的 `185.199.110.133:443` 就进了候选，若多几次命中足以被晋升。要恢复自动封把配置写 1。
+- 卸载/关闭侦察时清 `ccb6_detect` 链与新增临时文件（`ccb-detect.ctr6`、`ccb-detect.counters6`、`ccb-detect.keys`）。
+- 修 `ss` 解析：带方括号的 v6 目标（`[2408:...]:443`）原来会多剥一段，地址被截成 `::ffff` 这类假值，进而挂不上计数规则；改为先剥端口再剥方括号。
+- 新增侦察互斥锁（`/data/adb/ccb-detect.lock`）：常驻进程与单次模式（自检/手动采样）共用采样文件，同时跑会互相清空，实测会导致候选和规则凭空消失。
+- 测试：`ccb-fulltest.sh` 从 38 项扩到 43 项（断言总数 38 → 43），用假 `ss` 造观测验证「同 IP 两端口只挂一条规则」「v6 候选进 ccb6_detect」「候选删掉后两条规则都摘除」。
+
+## v1.2.9（2026-11-29）
+
+- 补齐 IPv6 的按 uid 断网：新增 `ccb6_uid` 链，`BLOCK_UIDS` / `PKG_BLOCK_ENABLE` 命中的 uid 在 v6 侧同样丢弃出站连接。此前 v6 只有域名/IP 层，同一个进程换成 v6 连接就绕过了 uid 断网。
+- 补齐 AAAA 获取：实测 Magisk busybox 的 `nslookup` 只回 A 记录、本机 `ping6` 解析不了域名（`ping6: bad address`），改走 DoH 的 JSON 接口（`IPV6_DOH` / `IPV6_DOH_URL` / `IPV6_DOH_FALLBACK` / `IPV6_DOH_TIMEOUT`）。有 curl 用 curl，没有退 busybox wget。
+- 状态与日志：`ccb-status` 新增 `uid6_rules`、`v6_dyn`；刷新日志带 `v6源=` 与 `u6=`；`action.sh` 增加 v6 uid 计数。
+- 清理：卸载删 `ccb6_uid` 链与 `/data/adb/ccb-doh.tmp`；`IPV6_ENABLE` 改回 0 时连带清掉 `ccb6_uid`。
+- 实测结论：当前 10 个配置域名全部没有 AAAA 记录，v6 域名单目前为空转；这次补齐的价值是「对方上 v6 当轮就生效」，以及 uid 层不再留 v6 缺口。
+
 ## v1.2.8（2026-11-29）
 
 - 新增追加名单过期自清：`DETECT_PROMOTE_TTL_DAYS`（默认 30，写 0 = 永不过期）天内没有任何流量命中的已晋升 IP，下一次刷新时自动移出 `/data/adb/ccb-extra` 并删掉它的出站/入站规则，日志记 `[extra] 过期移除 <IP>`。这样自动晋升变成闭环：达到阈值进名单，长期不活动自动出名单，不会只增不减。
