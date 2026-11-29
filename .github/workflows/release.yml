@@ -10,6 +10,7 @@ on:
       - 'detect.sh'
       - 'ccb-guard.sh'
       - 'ccb-promote.sh'
+      - 'ccb-volkey.sh'
       - 'uninstall.sh'
       - 'action.sh'
       - 'customize.sh'

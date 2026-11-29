@@ -18,6 +18,7 @@ FILES = [
     ('detect.sh', 0o755),
     ('ccb-guard.sh', 0o755),
     ('ccb-promote.sh', 0o755),
+    ('ccb-volkey.sh', 0o755),
     ('customize.sh', 0o755),
     ('README.md', 0o644),
     ('CHANGELOG.md', 0o644),
