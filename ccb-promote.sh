@@ -3,17 +3,21 @@
 MODDIR=${0%/*}
 [ "$MODDIR" = "$0" ] && MODDIR=/data/adb/modules/coloros-cloud-block
 EXTRA=/data/adb/ccb-extra
+EXTRA_T=/data/adb/ccb-extra.ts
 CAND=/data/adb/ccb-candidates.tsv
 IPF=/data/adb/ccb-ips
 LOG=/data/adb/ccb.log
 
 [ $# -eq 0 ] && { echo "用法: sh ccb-promote.sh <IP> [IP...]"; exit 1; }
 
+now=$(date +%s)
 n=0
 for ip in "$@"; do
   echo "$ip" | grep -Eq '^[0-9]+[.][0-9]+[.][0-9]+[.][0-9]+$' || { echo "跳过非 IPv4: $ip"; continue; }
   grep -qxF "$ip" "$EXTRA" 2>/dev/null && { echo "已在名单: $ip"; continue; }
   echo "$ip" >> "$EXTRA"
+  [ -f "$EXTRA_T" ] || : > "$EXTRA_T"
+  awk -v i="$ip" -v t="$now" '$1 != i {print} END {print i, t}' "$EXTRA_T" > "$EXTRA_T.n" 2>/dev/null     && mv "$EXTRA_T.n" "$EXTRA_T" 2>/dev/null
   n=$((n+1))
   echo "已加入: $ip"
 done
