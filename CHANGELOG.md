@@ -1,5 +1,21 @@
 # 更新记录
 
+## v1.2.8（2026-11-29）
+
+- 新增追加名单过期自清：`DETECT_PROMOTE_TTL_DAYS`（默认 30，写 0 = 永不过期）天内没有任何流量命中的已晋升 IP，下一次刷新时自动移出 `/data/adb/ccb-extra` 并删掉它的出站/入站规则，日志记 `[extra] 过期移除 <IP>`。这样自动晋升变成闭环：达到阈值进名单，长期不活动自动出名单，不会只增不减。
+- 时间戳文件 `/data/adb/ccb-extra.ts`，由侦察每轮把「本轮仍在往外连」的地址推到当前时间；自动晋升和手动 `ccb-promote.sh` 写入时都会建/更新时间戳；没有时间戳的历史条目按「现在」起算，给一轮宽限。
+- 裁剪发生在刷新重建规则之前（`collect_ips` 里先 `prune_extra`），因此到期的 IP 当轮就不会再进 `ccb_out` / `ccb_in`。
+- 卸载脚本清理新增 `/data/adb/ccb-extra.ts` 及其中间文件。
+- 文档：`README` 侦察章节补「过期自清」条目，撤销误封的说明改为「手动清两处，或让保鲜期自动处理」。
+
+## v1.2.7（2026-11-29）
+
+- 新增自动晋升（`DETECT_AUTOPROMOTE`，默认开）：候选表里命中次数 ≥ `DETECT_PROMOTE_HITS`（默认 3）且累计上传 ≥ `DETECT_PROMOTE_BYTES`（默认 65536）的地址，自动写进 `/data/adb/ccb-extra` 并重建一次规则，日志打 `[auto] 自动晋升 <IP>`，不用再手动跑 `ccb-promote.sh`。
+- 限流与自保：每轮最多晋升 `DETECT_PROMOTE_MAX`（默认 5）个；追加名单封顶 200 条，到了就暂停晋升并记日志；晋升前仍过 `skip_ip`（私网/回环/链路本地一律不进）；已在本轮黑名单（`ccb-ips`）里的地址不重复加。
+- 阈值与开关都写在 `config.conf` 第 7 节，三个数值项走 `cfg_num` 兜底（非数字按默认、低于下限按下限）；`DETECT_AUTOPROMOTE=0` 退回纯观察模式，行为与 v1.2.6 一致。
+- 卸载脚本清理新增临时文件 `/data/adb/ccb-promote.tmp`。
+- 文档：`README` 侦察章节改为「观察 + 晋升」两段，补阈值含义与撤销办法（从 `ccb-extra` 删 IP 后跑 `service.sh`）。
+
 ## v1.2.6（2026-11-29）
 
 - 修正：侦察/守护进程的“是否已在跑”判断只看 pid 文件（`/data/local/tmp/ccb-detect.pid`、`ccb-sentinel.pid`）。pid 文件被系统清理或手动删掉后，`service.sh` 会再起一个实例，旧进程变成孤儿继续跑——实测删掉 pid 文件后出现 2 个侦察 + 2 个守护，采样和守护都变双份。

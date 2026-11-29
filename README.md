@@ -1,4 +1,4 @@
-# ColorOS 云控去除模块（coloros-cloud-block v1.2.6）
+# ColorOS 云控去除模块（coloros-cloud-block v1.2.8）
 
 按 2026-11-28 实测的端点清单做的独立模块，只做拦截，不改任何系统文件。v1.1.0 起把「上报阻断」合并进来：一份模块同时管云控下发和统计回传，不需要再单装一个上报模块。
 
@@ -15,7 +15,7 @@
 - 可选 IPv6：开启后 `ip6tables` 同步一套 `ccb6_out` / `ccb6_in`；改回 0 后会摘掉跳转并删除这两条链。
 - 可选整包断网：默认关闭，打开后按包名查 UID 直接丢出站流量；关掉时跳转与链一并清理。
 - 终止动作（v1.2.4）：默认用 `REJECT --reject-with icmp-port-unreachable` 而不是 `DROP`，连接立刻失败，应用不会拖着反复重连；想回到静默黑洞把 `REJECT_ENABLE=0` 即可。实测同一目标 `DROP` 要等 3.0 秒超时，`REJECT` 约 1 毫秒失败。
-- 上传目标侦察（v1.2.0 新增，只观察不改规则）：`detect.sh` 按间隔采样 socket 表，把监视 uid 连到的新目标记进候选表，并用只计数不丢包的 `ccb_detect` 链量上传字节。
+- 上传目标侦察（v1.2.0 新增，v1.2.7 起自动晋升）：`detect.sh` 按间隔采样 socket 表，把监视 uid 连到的新目标记进候选表，并用只计数不丢包的 `ccb_detect` 链量上传字节；候选命中与上传量都达标时自动写进追加名单并重建规则（`DETECT_AUTOPROMOTE` 可关）。
 
 不写 hosts、不挂载 system 分区，因此不会和做 hosts 绑定的模块（例如 ghsni 系列）抢文件。
 
@@ -25,7 +25,7 @@
 module.prop      模块信息
 config.conf      配置（9 节：静态 IP 表、动态域名表、刷新间隔、按 uid 断网、IPv6、整包断网、上传侦察、守护、新包观察）
 service.sh       启动：建链、灌规则、起自动刷新
-detect.sh        侦察：采样连接表，记录新上传目标（不拦截）
+detect.sh        侦察：采样连接表，记录新上传目标（达标自动晋升）
 ccb-guard.sh     守护：进程/链异常时自动重建（v1.2.1 新增）
 ccb-promote.sh   把确认过的候选 IP 写入追加名单并立即生效
 uninstall.sh     卸载：摘链、删链、停刷新、清残留
@@ -52,20 +52,22 @@ META-INF/…       安装入口
 - 循环用 `setsid` 分离，脱离安装时的会话也能继续跑。
 - 每次刷新前会把上一轮的命中计数写进日志（`上轮命中:` 开头），再清零重装，因此日志里仍能看出哪些地址真的在被访问。
 - 日志超过 `LOG_MAX` 时先压到最近 300 行，仍超再压到 50 行，最后按字节截断。
-- 数值配置都有兜底（v1.2.5）：`REFRESH_INTERVAL` / `DETECT_INTERVAL` / `DETECT_MAX` / `LOG_MAX` 填了非数字按默认值，低于下限按下限（间隔最小 30 秒、`LOG_MAX` 最小 4 KB、`DETECT_MAX` 最小 1），所以填 0 不会把循环变成忙循环。
+- 数值配置都有兜底（v1.2.5）：`REFRESH_INTERVAL` / `DETECT_INTERVAL` / `DETECT_MAX` / `LOG_MAX` 填了非数字按默认值，低于下限按下限（间隔最小 30 秒、`LOG_MAX` 最小 4 KB、`DETECT_MAX` 最小 1），所以填 0 不会把循环变成忙循环；v1.2.7 的 `DETECT_PROMOTE_HITS` / `DETECT_PROMOTE_BYTES` / `DETECT_PROMOTE_MAX` 同样兜底。
 
-## 上传目标侦察（v1.2.0）
+## 上传目标侦察（v1.2.0，v1.2.7 起自动晋升）
 
-目的是找出「还有哪些地址在被上传」，而不是自动去封。它只观察、只计数：
+目的是找出「还有哪些地址在被上传」，并把够格的自动封掉。观察与晋升两段是分开的：
 
 - 每 `DETECT_INTERVAL`（默认 60）秒采样一次 `ss -tnp` 和 `ss -unap`，按 pid 归到 uid，只看 `DETECT_UIDS` 与 `DETECT_PKGS` 里的应用
 - 目标不在静态表、动态表、追加名单里，且不是私有地址、不是 DNS（53 端口），才记成候选
 - 候选写到 `/data/adb/ccb-candidates.tsv`，字段：首次见到时间、uid、包名、IP、端口、协议、累计上传字节、命中次数
 - 每个候选在 `ccb_detect` 链里挂一条 `-j RETURN` 计数规则，字节数从规则计数器读，规则挂在 `ccb_out` 末尾，只计数不影响放行
 - 候选上限 `DETECT_MAX`（默认 50）条计数规则，超过上限只登记不计数；`DETECT_TTL_DAYS`（默认 30）天没再出现自动清掉
-- 想拦某个候选：`su -c 'sh /data/adb/modules/coloros-cloud-block/ccb-promote.sh 1.2.3.4'`，IP 写入 `/data/adb/ccb-extra`，立即重建规则；`action.sh` 里能看到候选列表
+- **自动晋升（v1.2.7，默认开）**：候选命中次数 ≥ `DETECT_PROMOTE_HITS`（默认 3）且累计上传 ≥ `DETECT_PROMOTE_BYTES`（默认 65536）时，自动写进追加名单、重建一次规则，日志打 `[auto] 自动晋升 <IP>`；每轮最多晋升 `DETECT_PROMOTE_MAX`（默认 5）个，追加名单封顶 200 条，超过就暂停晋升。想退回纯观察模式把 `DETECT_AUTOPROMOTE` 写 0
+- **过期自清（v1.2.8）**：晋升过的 IP 有保鲜期，`DETECT_PROMOTE_TTL_DAYS`（默认 30，写 0 = 永不过期）天内没再往外连，下一次刷新时自动移出名单并删掉规则，日志记 `[extra] 过期移除 <IP>`；时间戳存在 `/data/adb/ccb-extra.ts`，由侦察每轮把仍在连的地址推到现在
+- 手动拦某个候选：`su -c 'sh /data/adb/modules/coloros-cloud-block/ccb-promote.sh 1.2.3.4'`，IP 写入 `/data/adb/ccb-extra`，立即重建规则；`action.sh` 里能看到候选列表
 
-**侦察的边界**：只能拿到 IP、端口、uid 和上传字节，拿不到域名，也判断不了这个 IP 是不是共享 CDN。所以它产出的是线索，不是结论；自动封 IP 很容易误伤别的业务，这一步刻意留成手动。
+**侦察的边界**：只能拿到 IP、端口、uid 和上传字节，拿不到域名，也判断不了这个 IP 是不是共享 CDN。所以自动晋升的阈值（次数+字节）就是它的保险丝：偶发一次连接不会封，只有持续、且量够大的目标才会进名单。真封错了想立即撤销：把 IP 从 `/data/adb/ccb-extra` 删掉、再把它在 `/data/adb/ccb-candidates.tsv` 里的候选行一并删掉（否则下一轮侦察会因为候选还在、命中数够而把它重新升回来），然后跑一次 `service.sh`。嫌麻烦就直接让保鲜期处理——`DETECT_PROMOTE_TTL_DAYS` 天不活动自动出名单；临时完全不想被封，把 `DETECT_AUTOPROMOTE` 写 0。
 
 ## 守护（v1.2.1）
 
