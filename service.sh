@@ -31,6 +31,7 @@ CAND=/data/adb/ccb-candidates.tsv
 DOH=/data/adb/ccb-doh.tmp
 DPID=/data/local/tmp/ccb-detect.pid
 GPID=/data/local/tmp/ccb-sentinel.pid
+VPID=/data/local/tmp/ccb-volkey.pid
 STAT=/data/adb/ccb-status
 PIDF=/data/local/tmp/ccb-refresh.pid
 BBNS=/data/adb/magisk/busybox
@@ -143,7 +144,7 @@ skip_ip() {
 }
 
 # 追加名单过期裁剪（v1.2.8）：DETECT_PROMOTE_TTL_DAYS 天没有流量命中的 IP 自动移出名单，
-# 时间戳由 detect.sh 每轮刷新到 /data/adb/ccb-extra.ts。没有时间戳的者条目按「现在」起算。
+# 时间戳由 detect.sh 每轮刷新到 /data/adb/ccb-extra.ts。没有时间戳的老条目按「现在」起算。
 prune_extra() {
   [ -f "$EXTRA" ] || { rm -f "$EXTRA_T"; return 0; }
   ttl_=${DETECT_PROMOTE_TTL_DAYS:-30}
@@ -447,9 +448,15 @@ while [ "$(getprop sys.boot_completed)" != "1" ] && [ $n -lt 30 ]; do
   sleep 3; n=$((n+1))
 done
 
-apply_rules
-rot
-log "启动完成，规则已应用"
+# CCB_FAST=1：测试专用，跳过规则重建与日志轮转（只做进程启停）。
+# 规则重建里动态域名解析占约 40s，快速回归要连跑两次开关测试，用它把单轮压到 20s 内。
+if [ "$CCB_FAST" = 1 ]; then
+  log "[fast] CCB_FAST=1，跳过规则重建（沿用现有规则）"
+else
+  apply_rules
+  rot
+  log "启动完成，规则已应用"
+fi
 
 if [ "$DYNAMIC_ENABLE" = 1 ] && [ "$CCB_NO_LOOP" != 1 ]; then
   kill_dupes
@@ -534,6 +541,40 @@ else
   # 关掉守护：单次模式也要生效（否则改配置后守护还会继续跑）
   guard_alive && kill -9 "$(cat "$GPID")" 2>/dev/null
   rm -f "$GPID"
+fi
+
+# ---- 音量+跳作者仓库（v1.3.2）----
+volkey_alive() {
+  p=$(cat "$VPID" 2>/dev/null)
+  [ -n "$p" ] || return 1
+  kill -0 "$p" 2>/dev/null || return 1
+  cat "/proc/$p/cmdline" 2>/dev/null | tr '\0' ' ' | grep -q 'ccb-volkey\.sh' || return 1
+  return 0
+}
+
+if [ "${VOLKEY_REPO_ENABLE:-1}" = 1 ]; then
+  if true; then
+    if volkey_alive; then
+      log "音量键监听已在运行 pid=$(cat "$VPID")，跳过"
+    else
+      old=$(cat "$VPID" 2>/dev/null)
+      [ -n "$old" ] && kill -9 "$old" 2>/dev/null
+      kill_strays ccb-volkey.sh ""
+      setsid sh "$MODDIR/ccb-volkey.sh" >/dev/null 2>&1 &
+      sleep 1
+      log "音量键监听已启动 pid=$(cat "$VPID")（面具前台连按两次音量+ 打开作者仓库）"
+    fi
+  fi
+else
+  # 先 TERM 让它自己收拾（脚本里有 trap 会杀掉读设备的子进程、删 FIFO），再 -9 兜底
+  if volkey_alive; then
+    p=$(cat "$VPID" 2>/dev/null)
+    kill "$p" 2>/dev/null
+    sleep 1
+    kill -9 "$p" 2>/dev/null
+  fi
+  rm -f "$VPID" /data/local/tmp/ccb-volkey.fifo
+  log "音量键监听已关闭（VOLKEY_REPO_ENABLE=0）"
 fi
 
 # 单次模式（热加载/测试）在侦察处理完后再退出
