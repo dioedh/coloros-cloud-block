@@ -78,7 +78,7 @@ resolve() {
   ping -c 1 -W 2 "$h" 2>/dev/null | awk 'NR==1{gsub(/[()]/,"",$3); if ($3 ~ /^[0-9a-fA-F:.]+$/) print $3}'
 }
 
-is_v4() { echo "$1" | grep -Eq '^[0-9]+\.$'; }
+is_v4() { echo "$1" | grep -Eq '^[0-9]+[.][0-9]+[.][0-9]+[.][0-9]+/?[0-9]*$'; }
 is_v6() { case "$1" in *:*) return 0 ;; *) return 1 ;; esac; }
 have6() { command -v ip6tables >/dev/null 2>&1; }
 
