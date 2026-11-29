@@ -10,6 +10,7 @@
 - 修正：`action.sh` 新包区块里 awk `printf` 的换行写成裸换行，手机端 awk 会报语法错误；改为 `\n` 转义。
 - 测试：新增 2 项探针断言（新包写入观察表、日志有 `[newpkg]`）与 1 项侦察恢复断言，全量断言 24 → 27 项。
 - 文档：`docs/ENDPOINTS.md` 纳入构建——`build_ccb.py` 的 `ENDPOINTS` 常量是唯一正文，仓库 `build.py` 文件清单同步加入该条目，包内也带一份；README 目录说明 config 已扩到 9 节，并补上 `GUARD_ENABLE`、`NEWPKG_ENABLE` 等开关的位置。端点清单补记表外两条静态 IP（`111.206.30.166/167`）的来源：来自旧（symp）清单同段，未反查到域名，非域名级证据。
+- 文档：`CHANGELOG.md` 也纳入构建（`build_ccb.py` 的 `CHANGELOG` 常量），发版时与 README、端点清单一起从构建源生成。
 
 ## v1.2.1（2026-11-29）
 
