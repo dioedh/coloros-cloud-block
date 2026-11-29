@@ -39,9 +39,11 @@
 
 按 uid 断网比按 IP 断网更稳：域名和地址都可以换，DCS 的 uid 不会变。代价是该应用的所有联网行为一起被丢，若发现系统统计异常可把 `BLOCK_UIDS` 清空后重跑 `service.sh`。
 
-## 全量 AAAA 排查
+## 全量 AAAA 排查（2026-11-29 复核）
 
-对所有域名做 IPv6 解析，均无 AAAA 记录，因此模块的 v6 链实际为空转。`IPV6_ENABLE=1` 只是预留，等对方上了 v6 再起作用。
+配置里 10 个域名逐个查 AAAA（阿里 DoH 与 DNSPod DoH 各查一遍），全部 0 条，所以 `ccb6_out` 的域名单当前是空的。v1.2.9 起模块每轮刷新都会重查 AAAA，对方补上记录当轮就会进 `ccb6_out`。
+
+顺带记一笔：本机 `ping6` 解析不了域名（`bad address` / `unknown host`），Magisk busybox 的 `nslookup` 也只回 A 记录，这两条路都拿不到 AAAA；能用的只有 DoH 的 JSON 接口（`dns.alidns.com/resolve`、`doh.pub/dns-query`）。
 
 ## 必须注意的一条
 

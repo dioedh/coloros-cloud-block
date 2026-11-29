@@ -21,6 +21,7 @@ FILES = [
     ('customize.sh', 0o755),
     ('README.md', 0o644),
     ('CHANGELOG.md', 0o644),
+    ('DISCLAIMER.md', 0o644),
     ('docs/ENDPOINTS.md', 0o644),
     ('skip_mount', 0o644),
     ('META-INF/com/google/android/update-binary', 0o755),
@@ -33,7 +34,8 @@ def module_version():
         m = re.search(r'^version=(.+)$', f.read(), re.M)
     if not m:
         raise SystemExit('module.prop 里没有 version')
-    return m.group(1).strip()
+dash = m.group(1).strip()
+    return dash
 
 
 def main():
