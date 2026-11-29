@@ -34,7 +34,7 @@ def module_version():
         m = re.search(r'^version=(.+)$', f.read(), re.M)
     if not m:
         raise SystemExit('module.prop 里没有 version')
-dash = m.group(1).strip()
+    dash = m.group(1).strip()
     return dash
 
 
