@@ -29,12 +29,13 @@ ccb-promote.sh   把确认过的候选 IP 写入追加名单并立即生效
 uninstall.sh     卸载：摘链、删链、停刷新、清残留
 action.sh        模块操作按钮：显示状态与命中计数
 customize.sh     安装时设置权限
-skip_mount       声明不挂载系统分区
+README.md        使用说明（目录、原理、配置、发版流程）
+CHANGELOG.md     更新记录（按版本倒序）
 docs/ENDPOINTS.md  端点清单与静态表来源说明（只文档，不参与运行）
 META-INF/…       安装入口
 ```
 
-源文件只有一份：`build_ccb.py`（维护者本机）里的 `ENDPOINTS` 常量就是这份文档的正文，仓库的同名文件与包内副本都由它生成，改一处即可同步。
+`README.md`、`CHANGELOG.md`、`docs/ENDPOINTS.md` 三份文档的源文件只有一处：`build_ccb.py`（维护者本机）里对应的 `README` / `CHANGELOG` / `ENDPOINTS` 常量就是正文，仓库同名文件与包内副本都由它生成，改一处即可同步。
 
 ## 生效与回退
 
