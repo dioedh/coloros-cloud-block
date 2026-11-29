@@ -1,4 +1,7 @@
 #!/system/bin/sh
+# v1.2.12：xtables 锁被别的模块（如 AGH）占住时，单次 -w 5 等不到就重试一次
+ipw() { c=$1; shift; "$c" -w 5 "$@" 2>/dev/null; rc=$?; if [ "$rc" = 4 ]; then sleep 1; "$c" -w 5 "$@" 2>/dev/null; rc=$?; fi; return $rc; }
+
 # 把候选表里的 IP 写进追加名单并立即生效：sh ccb-promote.sh <IP> [IP...]
 MODDIR=${0%/*}
 [ "$MODDIR" = "$0" ] && MODDIR=/data/adb/modules/coloros-cloud-block
@@ -35,5 +38,5 @@ for vip in "$@"; do
   fi
 done
 echo "追加名单: $(tr '\n' ' ' < "$EXTRA")"
-echo "出站拦截数: $(iptables -S ccb_out | grep -cE -- '-j (DROP|REJECT)')"
+echo "出站拦截数: $(ipw iptables -S ccb_out | grep -cE -- '-j (DROP|REJECT)')"
 echo "$(date '+%F %T') [promote] 新增 $n 条: $*" >> "$LOG"

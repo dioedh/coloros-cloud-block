@@ -1,4 +1,7 @@
 #!/system/bin/sh
+# v1.2.12：xtables 锁被别的模块（如 AGH）占住时，单次 -w 5 等不到就重试一次
+ipw() { c=$1; shift; "$c" -w 5 "$@" 2>/dev/null; rc=$?; if [ "$rc" = 4 ]; then sleep 1; "$c" -w 5 "$@" 2>/dev/null; rc=$?; fi; return $rc; }
+
 # 模块操作按钮：显示当前状态
 MODDIR=${0%/*}
 [ "$MODDIR" = "$0" ] && MODDIR=/data/adb/modules/coloros-cloud-block
@@ -7,23 +10,32 @@ LOG=/data/adb/ccb.log
 STAT=/data/adb/ccb-status
 PIDF=/data/local/tmp/ccb-refresh.pid
 
+# v1.2.11：REPO_OPEN=1 时点「操作」直接打开仓库页（宣传入口）
+REPO_URL=${REPO_URL:-https://github.com/dioedh/coloros-cloud-block}
+if [ "${REPO_OPEN:-0}" = 1 ]; then
+  am start -a android.intent.action.VIEW -d "$REPO_URL" >/dev/null 2>&1
+  echo "已打开仓库页：$REPO_URL"
+  exit 0
+fi
+
 echo "=== coloros-cloud-block ==="
 grep -E '^(version|versionCode)=' "$MODDIR/module.prop" 2>/dev/null
 
 echo "=== 链状态 ==="
-iptables -n -L ccb_out >/dev/null 2>&1 && echo "ccb_out: 已建立" || echo "ccb_out: 缺失"
-iptables -S OUTPUT 2>/dev/null | grep -q -- '-j ccb_out' && echo "OUTPUT 跳转: 在" || echo "OUTPUT 跳转: 缺失"
-iptables -S INPUT 2>/dev/null | grep -q -- '-j ccb_in' && echo "INPUT 跳转: 在" || echo "INPUT 跳转: 缺失"
+ipw iptables -n -L ccb_out >/dev/null 2>&1 && echo "ccb_out: 已建立" || echo "ccb_out: 缺失"
+ipw iptables -S OUTPUT 2>/dev/null | grep -q -- '-j ccb_out' && echo "OUTPUT 跳转: 在" || echo "OUTPUT 跳转: 缺失"
+ipw iptables -S INPUT 2>/dev/null | grep -q -- '-j ccb_in' && echo "INPUT 跳转: 在" || echo "INPUT 跳转: 缺失"
 
 echo "=== 规则数 ==="
-echo "出站 DROP: $(iptables -S ccb_out 2>/dev/null | grep -c 'DROP')"
-echo "入站 DROP: $(iptables -S ccb_in 2>/dev/null | grep -c 'DROP')"
+echo "出站拦截: $(ipw iptables -S ccb_out 2>/dev/null | grep -cE -- '-j (DROP|REJECT)')"
+echo "入站拦截: $(ipw iptables -S ccb_in 2>/dev/null | grep -cE -- '-j (DROP|REJECT)')"
 if command -v ip6tables >/dev/null 2>&1; then
-  echo "v6 出站  : $(ip6tables -S ccb6_out 2>/dev/null | grep -c 'DROP')"
+  echo "v6 出站  : $(ipw ip6tables -S ccb6_out 2>/dev/null | grep -cE -- '-j (DROP|REJECT)')"
+  echo "v6 uid   : $(ipw ip6tables -S ccb6_uid 2>/dev/null | grep -c 'uid-owner')"
 fi
 
 echo "=== 命中计数（前 5） ==="
-iptables -nvL ccb_out 2>/dev/null | awk '$1 ~ /^[0-9]+$/ && $2 ~ /^[0-9]+$/ && ($1+$2) > 0 {print}' | head -5
+ipw iptables -nvL ccb_out 2>/dev/null | awk '$1 ~ /^[0-9]+$/ && $2 ~ /^[0-9]+$/ && ($1+$2) > 0 {print}' | head -5
 
 echo "=== 上传候选（最近 10 条） ==="
 CAND=/data/adb/ccb-candidates.tsv
@@ -61,3 +73,10 @@ cat "$STAT" 2>/dev/null
 
 echo "=== 日志尾部 ==="
 tail -n 5 "$LOG" 2>/dev/null
+
+echo "=== 仓库 ==="
+if [ "${REPO_OPEN:-0}" = 1 ]; then
+  echo "$REPO_URL（开关已开：点「操作」直接跳转仓库页）"
+else
+  echo "$REPO_URL（开关 REPO_OPEN=0：这里只显示地址；设 1 后点「操作」直接跳转）"
+fi

@@ -1,4 +1,7 @@
 #!/system/bin/sh
+# v1.2.12：xtables 锁被别的模块（如 AGH）占住时，单次 -w 5 等不到就重试一次
+ipw() { c=$1; shift; "$c" -w 5 "$@" 2>/dev/null; rc=$?; if [ "$rc" = 4 ]; then sleep 1; "$c" -w 5 "$@" 2>/dev/null; rc=$?; fi; return $rc; }
+
 # 守护：刷新循环/侦察进程失活或链跳转丢失时，调用 service.sh 重建（不重启手机）
 MODDIR=${0%/*}
 [ "$MODDIR" = "$0" ] && MODDIR=/data/adb/modules/coloros-cloud-block
@@ -7,6 +10,7 @@ GPID=/data/local/tmp/ccb-sentinel.pid
 PIDF=/data/local/tmp/ccb-refresh.pid
 DPID=/data/local/tmp/ccb-detect.pid
 GCFG=/data/adb/ccb.guard.cfg
+IPF=/data/adb/ccb-ips
 
 log() { echo "$(date '+%F %T') [guard] $*" >> "$LOG"; }
 
@@ -21,14 +25,14 @@ alive() {
   p=$(cat "$1" 2>/dev/null)
   [ -n "$p" ] || return 1
   kill -0 "$p" 2>/dev/null || return 1
-  tr '\0' ' ' < "/proc/$p/cmdline" 2>/dev/null | grep -q "$2" || return 1
+  cat "/proc/$p/cmdline" 2>/dev/null | tr '\0' ' ' | grep -q "$2" || return 1
   return 0
 }
 
 chain_ok() {
-  iptables -n -L ccb_out >/dev/null 2>&1 || return 1
-  iptables -S OUTPUT 2>/dev/null | grep -q -- '-j ccb_out' || return 1
-  iptables -S INPUT 2>/dev/null | grep -q -- '-j ccb_in' || return 1
+  ipw iptables -n -L ccb_out >/dev/null 2>&1 || return 1
+  ipw iptables -S OUTPUT 2>/dev/null | grep -q -- '-j ccb_out' || return 1
+  ipw iptables -S INPUT 2>/dev/null | grep -q -- '-j ccb_in' || return 1
   return 0
 }
 
@@ -50,6 +54,20 @@ while :; do
   fi
   need=""
   chain_ok || need="${need}链或跳转缺失;"
+  # v1.2.12：别的模块（AGH/Clash 等）频繁抢 xtables 锁时，规则可能只灌进去一部分，
+  # 这里按 ccb-ips 的条数核对出站 DROP 数量，少了下轮直接重建
+  n4=$(ipw iptables -S ccb_out 2>/dev/null | grep -c ' -j DROP')
+  want=$(grep -c . "$IPF" 2>/dev/null)
+  case "$want" in ''|*[!0-9]*) want=0 ;; esac
+  case "$n4" in ''|*[!0-9]*) n4=0 ;; esac
+  if [ "$want" -gt 0 ] && [ "$n4" -lt "$want" ]; then
+    need="${need}出站规则不足($n4/$want);"
+  fi
+  first=$(ipw iptables -S OUTPUT 2>/dev/null | sed -n '2p')
+  case "$first" in
+    *"-j ccb_out"*) ;;
+    *) need="${need}跳转不在首位;" ;;
+  esac
   if [ "${DYNAMIC_ENABLE:-1}" = 1 ] && ! alive "$PIDF" 'service\.sh'; then
     need="${need}刷新循环停止;"
   fi
@@ -66,7 +84,7 @@ while :; do
       sh "$MODDIR/service.sh" >/dev/null 2>&1
       sleep 2
       if chain_ok; then
-        log "重建完成 出站=$(iptables -S ccb_out 2>/dev/null | grep -c DROP) 刷新=$(cat "$PIDF" 2>/dev/null) 侦察=$(cat "$DPID" 2>/dev/null)"
+        log "重建完成 出站=$(ipw iptables -S ccb_out 2>/dev/null | grep -c DROP) 刷新=$(cat "$PIDF" 2>/dev/null) 侦察=$(cat "$DPID" 2>/dev/null)"
       else
         log "重建后链仍缺失，等下一轮"
       fi
