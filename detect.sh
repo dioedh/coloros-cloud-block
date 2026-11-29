@@ -1,4 +1,19 @@
 #!/system/bin/sh
+# v1.2.12：xtables 锁被别的模块（如 AGH）占住时，单次 -w 5 等不到就重试一次
+ipw() { c=$1; shift; "$c" -w 5 "$@" 2>/dev/null; rc=$?; if [ "$rc" = 4 ]; then sleep 1; "$c" -w 5 "$@" 2>/dev/null; rc=$?; fi; return $rc; }
+# jump_unique: 跳转只留一条（锁忙 rc=4 时不动，避免重复堆积）
+jump_unique() {
+  cmd=$1; src=$2; dst=$3; pos=${4:-A}; n=0
+  while [ "$("$cmd" -w 5 -S "$src" 2>/dev/null | grep -cxF -- "-A $src -j $dst")" -gt 1 ] && [ "$n" -lt 100 ]; do
+    "$cmd" -w 5 -D "$src" -j "$dst" 2>/dev/null || break
+    n=$((n + 1))
+  done
+  "$cmd" -w 5 -C "$src" -j "$dst" 2>/dev/null; rc=$?
+  [ "$rc" = 0 ] && return 0
+  [ "$rc" = 4 ] && return 4
+  case "$pos" in I) "$cmd" -w 5 -I "$src" 1 -j "$dst" 2>/dev/null ;; *) "$cmd" -w 5 -A "$src" -j "$dst" 2>/dev/null ;; esac
+}
+
 # 上传目标侦察：只采样 socket 表并计数，不新增任何 DROP
 MODDIR=${0%/*}
 [ "$MODDIR" = "$0" ] && MODDIR=/data/adb/modules/coloros-cloud-block
@@ -16,6 +31,10 @@ OBS=/data/adb/ccb-detect.obs
 RAW=/data/adb/ccb-detect.raw
 CTR=/data/adb/ccb-detect.ctr
 CNT=/data/adb/ccb-detect.counters
+CTR6=/data/adb/ccb-detect.ctr6
+CNT6=/data/adb/ccb-detect.counters6
+SYNC=/data/adb/ccb-detect.keys
+LOCKD=/data/adb/ccb-detect.lock
 PKMAP=/data/adb/ccb-pkgmap
 PNEW=/data/adb/ccb-pkgmap.prev
 NPMAP=/data/adb/ccb-newpkgs.tsv
@@ -41,6 +60,11 @@ load_cfg() {
 }
 
 is_v4() { echo "$1" | grep -Eq '^[0-9]+[.][0-9]+[.][0-9]+[.][0-9]+/?[0-9]*$'; }
+is_v6() { case "$1" in *:*) return 0 ;; *) return 1 ;; esac; }
+v6on() {
+  [ "${IPV6_ENABLE:-0}" = 1 ] || { echo n; return 0; }
+  command -v ip6tables >/dev/null 2>&1 && echo y || echo n
+}
 
 skip_ip() {
   case "$1" in
@@ -164,7 +188,7 @@ scan() {
     [ -z "$pid" ] && continue
     case "$peer" in \*:*) continue ;; esac
     case "$peer" in
-      \[*\]:*) ip=${peer#\[}; ip=${ip%\]*}; ip=${ip%:*};;
+      \[*\]:*) ip=${peer%:*}; ip=${ip#\[}; ip=${ip%\]};;
       *:*) ip=${peer%:*};;
       *) continue;;
     esac
@@ -178,7 +202,7 @@ scan() {
     skip_ip "$ip" && continue
     grep -qxF "$ip" "$IPF" 2>/dev/null && continue
     [ -f "$EXTRA" ] && grep -qxF "$ip" "$EXTRA" 2>/dev/null && continue
-    is_v4 "$ip" || continue
+    if is_v4 "$ip"; then :; elif [ "$(v6on)" = y ] && is_v6 "$ip"; then :; else continue; fi
     # 新包第一次往外连，单独记一条「首次联网」；只记一次
     if [ "${NEWPKG_ENABLE:-1}" = 1 ] && [ -f "$NPMAP" ]; then
       row=$(grep "^$uid|" "$NPMAP" 2>/dev/null | head -1)
@@ -189,13 +213,32 @@ scan() {
 }
 
 ensure_chain() {
-  iptables -n -L ccb_detect >/dev/null 2>&1 || iptables -N ccb_detect 2>/dev/null
-  iptables -C ccb_out -j ccb_detect 2>/dev/null || iptables -A ccb_out -j ccb_detect 2>/dev/null
+  ipw iptables -n -L ccb_detect >/dev/null 2>&1 || ipw iptables -N ccb_detect 2>/dev/null
+  jump_unique iptables ccb_out ccb_detect A
+  if [ "$(v6on)" = y ]; then
+    ipw ip6tables -n -L ccb6_detect >/dev/null 2>&1 || ipw ip6tables -N ccb6_detect 2>/dev/null
+    jump_unique ip6tables ccb6_out ccb6_detect A
+  fi
 }
 
-counters() {
-  iptables -nvL ccb_detect --line-numbers 2>/dev/null | awk '$1 ~ /^[0-9]+$/ {print $1, $3}' > "$CTR"
-  iptables -S ccb_detect 2>/dev/null | grep '^-A' | awk -v f="$CTR" '
+# 挂一条计数规则：只按 uid + 目的 IP 匹配（v1.2.10）。
+# 以前带 -p/--dport，同一 IP 换端口就被拆成多条候选、字节各自摊薄，永远到不了晋升阈值。
+add_rule() {
+  u=$1; ip=$2
+  case "$ip" in
+    *:*) [ "$(v6on)" = y ] || return 0
+         ip6tables -w 5 -C ccb6_detect -m owner --uid-owner "$u" -d "$ip/128" -j RETURN 2>/dev/null; rc=$?
+         [ "$rc" = 1 ] && ip6tables -w 5 -A ccb6_detect -m owner --uid-owner "$u" -d "$ip/128" -j RETURN 2>/dev/null ;;
+    *)   iptables -w 5 -C ccb_detect -m owner --uid-owner "$u" -d "$ip/32" -j RETURN 2>/dev/null; rc=$?
+         [ "$rc" = 1 ] && iptables -w 5 -A ccb_detect -m owner --uid-owner "$u" -d "$ip/32" -j RETURN 2>/dev/null ;;
+  esac
+}
+
+# 单条链的计数导出：uid|ip|端口|协议|字节
+cnt_one() {
+  cmd=$1; ch=$2; ct=$3; cn=$4
+  ipw "$cmd" -nvL "$ch" --line-numbers 2>/dev/null | awk '$1 ~ /^[0-9]+$/ {print $1, $3}' > "$ct"
+  ipw "$cmd" -S "$ch" 2>/dev/null | grep '^-A' | awk -v f="$ct" '
     BEGIN { sep = "|"; while ((getline l < f) > 0) { split(l, a, " "); c[a[1]] = a[2] } }
     {
       n++; uid=""; ip=""; port=""; proto="";
@@ -205,49 +248,59 @@ counters() {
         else if ($i == "--dport") port = $(i+1);
         else if ($i == "-p") proto = $(i+1);
       }
-      sub(/\/32$/, "", ip);
-      print uid sep ip sep port sep proto, c[ n ]+0
-    }' > "$CNT"
+      sub(/\/32$/, "", ip); sub(/\/128$/, "", ip);
+      if (uid == "" || ip == "") next;
+      print uid sep ip sep port sep proto sep (c[ n ] + 0)
+    }' > "$cn" 2>/dev/null
+}
+
+counters() {
+  cnt_one iptables ccb_detect "$CTR" "$CNT"
+  if [ "$(v6on)" = y ]; then
+    cnt_one ip6tables ccb6_detect "$CTR6" "$CNT6"
+    [ -s "$CNT6" ] && cat "$CNT6" >> "$CNT"
+  fi
 }
 
 merge_and_add() {
   now=$(date +%s)
   ttl=$(( ${DETECT_TTL_DAYS:-30} * 86400 ))
   max=$(cfg_num "${DETECT_MAX:-50}" 50 1)
-  # 旧候选：更新字节与命中，剔除过期
-  awk -F'|' -v now="$now" -v ttl="$ttl" -v obs="$OBS" -v cnt="$CNT" '
+  # 观测集合按 uid|ip 去重（端口不再参与 key）
+  awk 'BEGIN{sep="|"} {print $1 sep $2}' "$OBS" 2>/dev/null | sort -u > "$SYNC"
+  # 计数按 uid|ip 汇总：老规则按端口拆开的多条累加起来
+  awk -F'|' '{k=$1"|"$2; b[k]+=$5} END {for (k in b) print k, b[k]}' "$CNT" 2>/dev/null > "$CNT.k"
+  awk -F'|' -v now="$now" -v ttl="$ttl" -v obs="$SYNC" -v cnt="$CNT.k" '
     BEGIN {
       sep = "|"; OFS = "|"
-      while ((getline l < obs) > 0) { split(l, a, " "); seen[a[1] sep a[2] sep a[3] sep a[4]] = 1 }
+      while ((getline l < obs) > 0) seen[l] = 1
       while ((getline l < cnt) > 0) { split(l, a, " "); by[a[1]] = a[2] + 0 }
     }
     {
-      key = $2 sep $4 sep $5 sep $6; b = $7 + 0; h = $8 + 0;
+      key = $2 sep $4; b = $7 + 0; h = $8 + 0;
       if (key in by && by[key] > b) b = by[key];
       if (key in seen) { h++; delete seen[key] }
       if ((now - $1) > ttl) next;
-      print $1,$2,$3,$4,$5,$6,b,h
+      print $1, $2, $3, $4, "*", "*", b, h
     }' "$CAND" > "$CAND.n" 2>/dev/null
   mv "$CAND.n" "$CAND" 2>/dev/null
   # 已有 key 列表
-  awk -F'|' 'BEGIN{OFS="|"} {print $2,$4,$5,$6}' "$CAND" 2>/dev/null | sort -u > "$OBS.k"
+  awk -F'|' 'BEGIN{OFS="|"} {print $2,$4}' "$CAND" 2>/dev/null | sort -u > "$SYNC.k"
   # 新目标入表（超 max 只登记不挂计数规则）
-  while read -r uid ip port proto; do
+  while IFS='|' read -r uid ip; do
     [ -z "$uid" ] && continue
     [ -z "$ip" ] && continue
-    key="$uid|$ip|$port|$proto"
-    grep -qxF "$key" "$OBS.k" && continue
+    key="$uid|$ip"
+    grep -qxF "$key" "$SYNC.k" && continue
     pkg=$(pkg_of_uid "$uid")
     [ -z "$pkg" ] && pkg="uid$uid"
-    echo "$now|$uid|$pkg|$ip|$port|$proto|0|1" >> "$CAND"
-    echo "$key" >> "$OBS.k"
-    rules=$(iptables -S ccb_detect 2>/dev/null | grep -c '^-A')
-    if [ "$rules" -lt "$max" ] 2>/dev/null; then
-      iptables -C ccb_detect -m owner --uid-owner "$uid" -d "$ip/32" -p "$proto" --dport "$port" -j RETURN 2>/dev/null || \
-      iptables -A ccb_detect -m owner --uid-owner "$uid" -d "$ip/32" -p "$proto" --dport "$port" -j RETURN 2>/dev/null
-    fi
-    log "新候选 $pkg($uid) -> $ip:$port/$proto"
-  done < "$OBS"
+    echo "$now|$uid|$pkg|$ip|*|*|0|1" >> "$CAND"
+    echo "$key" >> "$SYNC.k"
+    rules=$(ipw iptables -S ccb_detect 2>/dev/null | grep -c '^-A')
+    [ "$(v6on)" = y ] && rules=$(( rules + $(ipw ip6tables -S ccb6_detect 2>/dev/null | grep -c '^-A') ))
+    if [ "$rules" -lt "$max" ] 2>/dev/null; then add_rule "$uid" "$ip"; fi
+    log "新候选 $pkg($uid) -> $ip"
+  done < "$SYNC"
   # 超量保护：候选超过 200 行时只保留最近 200
   lines=$(wc -l < "$CAND" 2>/dev/null)
   if [ "${lines:-0}" -gt 200 ] 2>/dev/null; then
@@ -256,10 +309,39 @@ merge_and_add() {
   sort -u "$CAND" -o "$CAND" 2>/dev/null
 }
 
+# 规则与候选表对齐（v1.2.10）：候选过期或被删掉后摘掉对应计数规则；老的分端口规则换成 uid+IP 一条，
+# 免得链越堆越长、字节被摊薄。
+sync_one() {
+  cmd=$1; ch=$2
+  ipw "$cmd" -S "$ch" 2>/dev/null | grep -- "^-A $ch " | sed "s|^-A $ch ||" | while read -r spec; do
+    [ -z "$spec" ] && continue
+    uid=$(echo "$spec" | awk '{for (i = 1; i <= NF; i++) if ($i == "--uid-owner") print $(i+1)}')
+    ipf=$(echo "$spec" | awk '{for (i = 1; i <= NF; i++) if ($i == "-d") print $(i+1)}')
+    [ -z "$uid" ] && continue
+    [ -z "$ipf" ] && continue
+    ip=${ipf%/*}
+    if grep -qxF "$uid|$ip" "$SYNC.k"; then
+      case "$spec" in
+        *--dport*)
+          ipw "$cmd" -D "$ch" $spec 2>/dev/null
+          add_rule "$uid" "$ip" ;;
+      esac
+      continue
+    fi
+    ipw "$cmd" -D "$ch" $spec 2>/dev/null
+  done
+}
+
+sync_rules() {
+  sync_one iptables ccb_detect
+  [ "$(v6on)" = y ] && sync_one ip6tables ccb6_detect
+  return 0
+}
+
 # 自动晋升（v1.2.7）：候选命中次数与累计上传都达标，就写进追加名单并重建一次规则。
 # 阈值、每轮条数、总开关都走 config.conf；追加名单自身封顶 200 条，防止长期膨胀。
 auto_promote() {
-  [ "${DETECT_AUTOPROMOTE:-1}" = 1 ] || return 0
+  [ "${DETECT_AUTOPROMOTE:-0}" = 1 ] || return 0
   [ -s "$CAND" ] || return 0
   hits=$(cfg_num "${DETECT_PROMOTE_HITS:-3}" 3 1)
   bytes=$(cfg_num "${DETECT_PROMOTE_BYTES:-65536}" 65536 1024)
@@ -277,7 +359,7 @@ auto_promote() {
   n=0
   while read -r ip; do
     [ -z "$ip" ] && continue
-    is_v4 "$ip" || continue
+    if is_v4 "$ip"; then :; elif [ "$(v6on)" = y ] && is_v6 "$ip"; then :; else continue; fi
     skip_ip "$ip" && continue
     grep -qxF "$ip" "$IPF" 2>/dev/null && continue
     grep -qxF "$ip" "$EXTRA" 2>/dev/null && continue
@@ -315,6 +397,15 @@ touch_extra() {
 while :; do
   load_cfg
   [ "${DETECT_ENABLE:-0}" = 1 ] || exit 0
+  # 互斥：常驻进程与单次模式（自检/手动采样）共用 OBS/RAW/CAND，同时跑会互相清空采样结果
+  n=0
+  while ! mkdir "$LOCKD" 2>/dev/null; do
+    lpid=$(cat "$LOCKD/pid" 2>/dev/null)
+    if [ -n "$lpid" ] && ! kill -0 "$lpid" 2>/dev/null; then rm -rf "$LOCKD"; continue; fi
+    n=$((n+1)); [ "$n" -ge 90 ] && { rm -rf "$LOCKD"; mkdir "$LOCKD" 2>/dev/null; break; }
+    sleep 1
+  done
+  echo $$ > "$LOCKD/pid" 2>/dev/null
   ensure_chain
   build_pkgmap
   mark_newpkgs
@@ -326,8 +417,10 @@ while :; do
   sort -u "$OBS" -o "$OBS" 2>/dev/null
   counters
   merge_and_add
+  sync_rules
   touch_extra
   auto_promote
+  rm -rf "$LOCKD"
   [ "${DETECT_ONESHOT:-0}" = 1 ] && exit 0
   sleep "$(cfg_num "${DETECT_INTERVAL:-60}" 60 30)"
 done
