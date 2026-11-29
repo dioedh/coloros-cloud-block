@@ -1,6 +1,8 @@
-# ColorOS 云控去除模块（coloros-cloud-block v1.2.8）
+# ColorOS 远程风控机制研究（coloros-cloud-block v1.2.15）
 
-按 2026-11-28 实测的端点清单做的独立模块，只做拦截，不改任何系统文件。v1.1.0 起把「上报阻断」合并进来：一份模块同时管云控下发和统计回传，不需要再单装一个上报模块。
+> **免责声明 & 研究说明**：本项目仅用于技术学习、安全研究与技术原理验证，仅供学术交流参考。全部代码与文档不构成任何使用许可，不鼓励、不支持任何未经设备权利人授权的操作。完整条款见 [DISCLAIMER.md](DISCLAIMER.md)。
+
+按 2026-11-28 实测的端点清单做的独立分析模块，用于验证远程管控与统计回传链路的可达性，不改任何系统文件。v1.1.0 起把「上报阻断」合并进来：一份模块同时管云控下发和统计回传，不需要再单装一个上报模块。
 
 ## 工作原理
 
@@ -8,14 +10,15 @@
 - 三层拦截：
   1. 静态 IP 表（config 里 23 条，含两组轮换池 111.206.29.x / 106.38.225.x，另加上报网关 61.241.148.1、111.206.136.5）；
   2. 动态域名表（config 里 10 个域名，每 3600 秒重新解析，解析到的地址自动进链）。
-     解析用 Magisk busybox 的 `nslookup`，一次取回该域名的**全部** A/AAAA 记录；只取一条会漏掉同一域名的其他 IP。取不到时退回 `ping`。
+     解析用 Magisk busybox 的 `nslookup` 取回该域名的**全部** A 记录；只取一条会漏掉同一域名的其他 IP。取不到时退回 `ping`。AAAA 记录 busybox 查不了，单独走 DoH（见下条）。
      DNS 答案常在回源地址与地区边缘节点之间切换，上一轮解析到的地址默认保留 24 小时（`DYNAMIC_STICKY_HOURS`，0=不保留），避免换一批答案就把旧的边缘 IP 全清掉；超过时长的缓存条目自动淘汰。
      动态表另有条数上限 `DYNAMIC_MAX`（默认 40，v1.2.3 新增）：本轮解析到的地址优先保留，其余按时间新→旧补，超出上限丢掉最旧的，防止规则数越堆越多波及共用边缘节点。
   3. 按 uid 断网（`BLOCK_UIDS`，默认 10102 = DCS 统计采集）：整包丢出站流量，IP 换段也逃不掉。把 `BLOCK_UIDS` 清空（只留空行也算清空）后，跳转与 `ccb_uid` 链会一并摘除，不留空链。
-- 可选 IPv6：开启后 `ip6tables` 同步一套 `ccb6_out` / `ccb6_in`；改回 0 后会摘掉跳转并删除这两条链。
+- 可选 IPv6（v1.2.9 补齐）：`IPV6_ENABLE=1` 时 `ip6tables` 同步一套 `ccb6_out` / `ccb6_in`，另有 `ccb6_uid` 与 v4 的按 uid 断网同源——同一个进程换 v6 连接也照样断。AAAA 记录走 DoH 的 JSON 接口取（`IPV6_DOH=1`，默认阿里，失败退 DNSPod）：busybox 的 `nslookup` 只回 A，本机 `ping6` 又解析不了域名，所以这条路是唯一能拿到 AAAA 的。改回 `IPV6_ENABLE=0` 会摘掉跳转并删除 v6 三条链。
+- 说明：截至 2026-11-29 实测，配置里 10 个域名都还没有 AAAA 记录，所以 v6 规则数通常为 0；这套 v6 逻辑是「对方上 v6 当天就能拦住」的预留，不是当前生效的拦截面。真正当下有效的是 `ccb6_uid`：它按 uid 断，不依赖 DNS。
 - 可选整包断网：默认关闭，打开后按包名查 UID 直接丢出站流量；关掉时跳转与链一并清理。
 - 终止动作（v1.2.4）：默认用 `REJECT --reject-with icmp-port-unreachable` 而不是 `DROP`，连接立刻失败，应用不会拖着反复重连；想回到静默黑洞把 `REJECT_ENABLE=0` 即可。实测同一目标 `DROP` 要等 3.0 秒超时，`REJECT` 约 1 毫秒失败。
-- 上传目标侦察（v1.2.0 新增，v1.2.7 起自动晋升）：`detect.sh` 按间隔采样 socket 表，把监视 uid 连到的新目标记进候选表，并用只计数不丢包的 `ccb_detect` 链量上传字节；候选命中与上传量都达标时自动写进追加名单并重建规则（`DETECT_AUTOPROMOTE` 可关）。
+- 上传目标侦察（v1.2.0 新增，v1.2.10 起默认只观察）：`detect.sh` 按间隔采样 socket 表，把监视 uid 连到的新目标记进候选表，并用只计数不丢包的 `ccb_detect` / `ccb6_detect` 链量上传字节（v4/v6 各一条，规则按 `uid + 目的 IP` 记，端口不拆）；自动晋升默认关（`DETECT_AUTOPROMOTE=0`），需要时手动跑 `ccb-promote.sh`。
 
 不写 hosts、不挂载 system 分区，因此不会和做 hosts 绑定的模块（例如 ghsni 系列）抢文件。
 
@@ -33,11 +36,12 @@ action.sh        模块操作按钮：显示状态与命中计数
 customize.sh     安装时设置权限
 README.md        使用说明（目录、原理、配置、发版流程）
 CHANGELOG.md     更新记录（按版本倒序）
+DISCLAIMER.md    免责声明与研究说明（v1.2.15 新增）
 docs/ENDPOINTS.md  端点清单与静态表来源说明（只文档，不参与运行）
 META-INF/…       安装入口
 ```
 
-`README.md`、`CHANGELOG.md`、`docs/ENDPOINTS.md` 三份文档的源文件只有一处：`build_ccb.py`（维护者本机）里对应的 `README` / `CHANGELOG` / `ENDPOINTS` 常量就是正文，仓库同名文件与包内副本都由它生成，改一处即可同步。
+`README.md`、`CHANGELOG.md`、`DISCLAIMER.md`、`docs/ENDPOINTS.md` 四份文档的源文件只有一处：`build_ccb.py`（维护者本机）里对应的常量就是正文，仓库同名文件与包内副本都由它生成，改一处即可同步。
 
 ## 生效与回退
 
@@ -60,14 +64,15 @@ META-INF/…       安装入口
 
 - 每 `DETECT_INTERVAL`（默认 60）秒采样一次 `ss -tnp` 和 `ss -unap`，按 pid 归到 uid，只看 `DETECT_UIDS` 与 `DETECT_PKGS` 里的应用
 - 目标不在静态表、动态表、追加名单里，且不是私有地址、不是 DNS（53 端口），才记成候选
-- 候选写到 `/data/adb/ccb-candidates.tsv`，字段：首次见到时间、uid、包名、IP、端口、协议、累计上传字节、命中次数
-- 每个候选在 `ccb_detect` 链里挂一条 `-j RETURN` 计数规则，字节数从规则计数器读，规则挂在 `ccb_out` 末尾，只计数不影响放行
-- 候选上限 `DETECT_MAX`（默认 50）条计数规则，超过上限只登记不计数；`DETECT_TTL_DAYS`（默认 30）天没再出现自动清掉
-- **自动晋升（v1.2.7，默认开）**：候选命中次数 ≥ `DETECT_PROMOTE_HITS`（默认 3）且累计上传 ≥ `DETECT_PROMOTE_BYTES`（默认 65536）时，自动写进追加名单、重建一次规则，日志打 `[auto] 自动晋升 <IP>`；每轮最多晋升 `DETECT_PROMOTE_MAX`（默认 5）个，追加名单封顶 200 条，超过就暂停晋升。想退回纯观察模式把 `DETECT_AUTOPROMOTE` 写 0
+- 仓库入口（v1.2.11）：`config.conf` 里 `REPO_OPEN=1` 时，点面具里的「操作」按钮直接用浏览器打开 `REPO_URL`；默认 0，按钮仍显示状态面板，仓库地址只在面板末尾作一行文字。
+- 候选写到 `/data/adb/ccb-candidates.tsv`，字段：首次见到时间、uid、包名、IP、端口、协议、累计上传字节、命中次数；v1.2.10 起端口/协议列固定写 `*`，key 只有 `uid + IP`
+- 每个候选在 `ccb_detect`（v4）/ `ccb6_detect`（v6）里挂一条 `-j RETURN` 计数规则，字节数从规则计数器读，规则挂在链尾，只计数不影响放行；按 `uid + 目的 IP` 匹配，同一个 IP 换多少端口都累计在一行，不会把字节摊薄
+- 候选上限 `DETECT_MAX`（默认 50）条计数规则，超过上限只登记不计数；`DETECT_TTL_DAYS`（默认 30）天没再出现就清掉，对应的计数规则同轮摘除（v1.2.10）
+- **自动晋升（v1.2.7）**：候选命中次数 ≥ `DETECT_PROMOTE_HITS`（默认 3）且累计上传 ≥ `DETECT_PROMOTE_BYTES`（默认 65536）时写进追加名单并重建规则，日志打 `[auto] 自动晋升 <IP>`。**v1.2.10 起默认关**（`DETECT_AUTOPROMOTE=0`）：晋升是整机按 IP 封，若该地址同时是别的应用共用的 CDN 节点会连带误伤；要开就写 1
 - **过期自清（v1.2.8）**：晋升过的 IP 有保鲜期，`DETECT_PROMOTE_TTL_DAYS`（默认 30，写 0 = 永不过期）天内没再往外连，下一次刷新时自动移出名单并删掉规则，日志记 `[extra] 过期移除 <IP>`；时间戳存在 `/data/adb/ccb-extra.ts`，由侦察每轮把仍在连的地址推到现在
 - 手动拦某个候选：`su -c 'sh /data/adb/modules/coloros-cloud-block/ccb-promote.sh 1.2.3.4'`，IP 写入 `/data/adb/ccb-extra`，立即重建规则；`action.sh` 里能看到候选列表
 
-**侦察的边界**：只能拿到 IP、端口、uid 和上传字节，拿不到域名，也判断不了这个 IP 是不是共享 CDN。所以自动晋升的阈值（次数+字节）就是它的保险丝：偶发一次连接不会封，只有持续、且量够大的目标才会进名单。真封错了想立即撤销：把 IP 从 `/data/adb/ccb-extra` 删掉、再把它在 `/data/adb/ccb-candidates.tsv` 里的候选行一并删掉（否则下一轮侦察会因为候选还在、命中数够而把它重新升回来），然后跑一次 `service.sh`。嫌麻烦就直接让保鲜期处理——`DETECT_PROMOTE_TTL_DAYS` 天不活动自动出名单；临时完全不想被封，把 `DETECT_AUTOPROMOTE` 写 0。
+**侦察的边界**：只能拿到 IP、端口、uid 和上传字节，拿不到域名，也判断不了这个 IP 是不是共享 CDN。所以自动晋升的阈值（次数+字节）就是它的保险丝：偶发一次连接不会封，只有持续、且量够大的目标才会进名单。真封错了想立即撒销：把 IP 从 `/data/adb/ccb-extra` 删掉、再把它在 `/data/adb/ccb-candidates.tsv` 里的候选行一并删掉（否则下一轮侦察会因为候选还在、命中数够而把它重新升回来），然后跑一次 `service.sh`。嫌麻烦就直接让保鲜期处理——`DETECT_PROMOTE_TTL_DAYS` 天不活动自动出名单；临时完全不想被封，把 `DETECT_AUTOPROMOTE` 写 0。
 
 ## 守护（v1.2.1）
 
@@ -104,12 +109,12 @@ META-INF/…       安装入口
 
 改完代码不要直接推仓库，按这条链路走：
 
-1. 跑 `ccb-release.ps1`：重新打包 → 热加载到设备 → 跑 30 项全量自检 → 打印交付说明（版本、大小、md5/sha256、自检结论）。
+1. 跑 `ccb-release.ps1`：重新打包 → 热加载到设备 → 跑全量自检 → 打印交付说明（版本、大小、md5/sha256、自检结论）。
 2. 自检 `FAIL=0` 才算过；脚本在 `FAIL>0` 时直接报错退出，不会出交付说明。
 3. 把本地 zip 交给使用者确认；确认后再把文件推到仓库，仓库的 CI 会按 `module.prop` 的 version 自动发 Release。
 4. 仓库 CI 只能重建包，跑不了设备自检；所以「先本地自检通过、再推仓库」这一步只能由维护者保证。
 
-配套脚本：`ccb-hotload.ps1`（只热加载 + 轻量体检）、`ccb-hotload.ps1 -FullTest`（热加载 + 30 项）、`ccb-check.sh`（设备端体检）、`ccb-fulltest.sh`（设备端 30 项断言，含守护专项）。
+配套脚本：`ccb-hotload.ps1`（只热加载 + 轻量体检）、`ccb-hotload.ps1 -FullTest`（热加载 + 全量自检）、`ccb-check.sh`（设备端体检）、`ccb-fulltest.sh`（设备端全量断言，含守护与 v6 专项）。
 
 ## 已知局限
 
