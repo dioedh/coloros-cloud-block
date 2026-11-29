@@ -1,5 +1,20 @@
 #!/system/bin/sh
-# coloros-cloud-block 启动脚本：建链、灌规则、起自动刷新、侦察与守护（v1.2.8）
+# v1.2.12：xtables 锁被别的模块（如 AGH）占住时，单次 -w 5 等不到就重试一次
+ipw() { c=$1; shift; "$c" -w 5 "$@" 2>/dev/null; rc=$?; if [ "$rc" = 4 ]; then sleep 1; "$c" -w 5 "$@" 2>/dev/null; rc=$?; fi; return $rc; }
+# jump_unique: 跳转只留一条（锁忙 rc=4 时不动，避免重复堆积）
+jump_unique() {
+  cmd=$1; src=$2; dst=$3; pos=${4:-A}; n=0
+  while [ "$("$cmd" -w 5 -S "$src" 2>/dev/null | grep -cxF -- "-A $src -j $dst")" -gt 1 ] && [ "$n" -lt 100 ]; do
+    "$cmd" -w 5 -D "$src" -j "$dst" 2>/dev/null || break
+    n=$((n + 1))
+  done
+  "$cmd" -w 5 -C "$src" -j "$dst" 2>/dev/null; rc=$?
+  [ "$rc" = 0 ] && return 0
+  [ "$rc" = 4 ] && return 4
+  case "$pos" in I) "$cmd" -w 5 -I "$src" 1 -j "$dst" 2>/dev/null ;; *) "$cmd" -w 5 -A "$src" -j "$dst" 2>/dev/null ;; esac
+}
+
+# coloros-cloud-block 启动脚本：建链、灌规则、起自动刷新、侦察与守护（v1.2.12）
 
 MODDIR=${0%/*}
 [ "$MODDIR" = "$0" ] && MODDIR=/data/adb/modules/coloros-cloud-block
@@ -13,6 +28,7 @@ DYN_CUR=/data/adb/ccb-dyn.cur
 EXTRA=/data/adb/ccb-extra
 EXTRA_T=/data/adb/ccb-extra.ts
 CAND=/data/adb/ccb-candidates.tsv
+DOH=/data/adb/ccb-doh.tmp
 DPID=/data/local/tmp/ccb-detect.pid
 GPID=/data/local/tmp/ccb-sentinel.pid
 STAT=/data/adb/ccb-status
@@ -79,6 +95,38 @@ resolve() {
   ping -c 1 -W 2 "$h" 2>/dev/null | awk 'NR==1{gsub(/[()]/,"",$3); if ($3 ~ /^[0-9a-fA-F:.]+$/) print $3}'
 }
 
+# 域名的 AAAA 记录（v1.2.9）：Magisk busybox 的 nslookup 只回 A 记录，本机 ping6 又解析不了域名，
+# 所以 v6 改走 DoH 的 JSON 接口（默认阿里，失败退 DNSPod）。只在 IPV6_ENABLE=1 且 IPV6_DOH=1 时查，
+# 查不到就跳过，不影响 v4 规则。
+doh_get() {
+  u=$1; to=$(cfg_num "${IPV6_DOH_TIMEOUT:-6}" 6 2)
+  rm -f "$DOH"
+  if command -v curl >/dev/null 2>&1; then
+    curl -s -m "$to" -H 'accept: application/dns-json' "$u" > "$DOH" 2>/dev/null
+  elif [ -x "$BBNS" ]; then
+    "$BBNS" wget -qO- -T "$to" --header 'accept: application/dns-json' "$u" > "$DOH" 2>/dev/null
+  fi
+  [ -s "$DOH" ] && return 0
+  return 1
+}
+
+resolve6() {
+  h=$1
+  [ "$IPV6_ENABLE" = 1 ] || return 0
+  [ "$IPV6_DOH" = 1 ] || return 0
+  have6 || return 0
+  u="${IPV6_DOH_URL:-https://dns.alidns.com/resolve}?name=$h&type=AAAA"
+  if ! doh_get "$u"; then
+    u="${IPV6_DOH_FALLBACK:-https://doh.pub/dns-query}?name=$h&type=AAAA"
+    if ! doh_get "$u"; then
+      log "[v6] $h 的 AAAA 查询失败（DoH 两家都没回）"
+      return 0
+    fi
+  fi
+  tr -d ' \n' < "$DOH" 2>/dev/null | grep -o '"type":28,"data":"[^"]*"' | cut -d'"' -f6
+  rm -f "$DOH"
+}
+
 is_v4() { echo "$1" | grep -Eq '^[0-9]+[.][0-9]+[.][0-9]+[.][0-9]+/?[0-9]*$'; }
 is_v6() { case "$1" in *:*) return 0 ;; *) return 1 ;; esac; }
 have6() { command -v ip6tables >/dev/null 2>&1; }
@@ -95,7 +143,7 @@ skip_ip() {
 }
 
 # 追加名单过期裁剪（v1.2.8）：DETECT_PROMOTE_TTL_DAYS 天没有流量命中的 IP 自动移出名单，
-# 时间戳由 detect.sh 每轮刷新到 /data/adb/ccb-extra.ts。没有时间戳的老条目按「现在」起算。
+# 时间戳由 detect.sh 每轮刷新到 /data/adb/ccb-extra.ts。没有时间戳的者条目按「现在」起算。
 prune_extra() {
   [ -f "$EXTRA" ] || { rm -f "$EXTRA_T"; return 0; }
   ttl_=${DETECT_PROMOTE_TTL_DAYS:-30}
@@ -121,15 +169,17 @@ prune_extra() {
 }
 
 ensure_chains() {
-  iptables -n -L $CO >/dev/null 2>&1 || iptables -N $CO
-  iptables -n -L $CI >/dev/null 2>&1 || iptables -N $CI
-  iptables -C OUTPUT -j $CO 2>/dev/null || iptables -I OUTPUT 1 -j $CO
-  iptables -C INPUT  -j $CI 2>/dev/null || iptables -I INPUT  1 -j $CI
+  ipw iptables -n -L $CO >/dev/null 2>&1 || ipw iptables -N $CO
+  ipw iptables -n -L $CI >/dev/null 2>&1 || ipw iptables -N $CI
+  # v1.2.12 共存：AGH/Clash 等模块会往 OUTPUT 头部插链，这里把我们的跳转清成唯一一条并放回首位，
+  # 否则它们的 NFQUEUE/RETURN 规则会先于我们的 DROP 生效
+  jump_unique iptables OUTPUT $CO I
+  jump_unique iptables INPUT $CI I
   if [ "$IPV6_ENABLE" = 1 ] && have6; then
-    ip6tables -n -L $C6O >/dev/null 2>&1 || ip6tables -N $C6O
-    ip6tables -n -L $C6I >/dev/null 2>&1 || ip6tables -N $C6I
-    ip6tables -C OUTPUT -j $C6O 2>/dev/null || ip6tables -I OUTPUT 1 -j $C6O
-    ip6tables -C INPUT  -j $C6I 2>/dev/null || ip6tables -I INPUT  1 -j $C6I
+    ipw ip6tables -n -L $C6O >/dev/null 2>&1 || ipw ip6tables -N $C6O
+    ipw ip6tables -n -L $C6I >/dev/null 2>&1 || ipw ip6tables -N $C6I
+    jump_unique ip6tables OUTPUT $C6O I
+    jump_unique ip6tables INPUT $C6I I
   fi
 }
 
@@ -154,6 +204,9 @@ collect_ips() {
   if [ "$DYNAMIC_ENABLE" = 1 ]; then
     for h in $DYNAMIC_DOMAINS; do
       for ip in $(resolve "$h"); do
+        skip_ip "$ip" || echo "$ip" >> "$DYN_CUR"
+      done
+      for ip in $(resolve6 "$h"); do
         skip_ip "$ip" || echo "$ip" >> "$DYN_CUR"
       done
     done
@@ -226,81 +279,112 @@ apply_rules() {
   fi
   ensure_chains
   collect_ips
+  v6d=$(grep -c ':' "$IPF" 2>/dev/null); v6d=${v6d:-0}
 
   # 记录上一轮命中再清零，日志里留下历史，便于判断静态 IP 是否过期
-  hi=$(iptables -nvL $CO 2>/dev/null | awk '$1 > 0 && $3 == "DROP" {printf "%s:%s ", $NF, $1}')
+  hi=$(ipw iptables -nvL $CO 2>/dev/null | awk '$1 > 0 && ($3 == "DROP" || $3 == "REJECT") {printf "%s:%s ", $NF, $1}')
   [ -n "$hi" ] && log "上轮命中: $hi"
 
-  iptables -F $CO 2>/dev/null
-  iptables -F $CI 2>/dev/null
+  ipw iptables -F $CO 2>/dev/null; fco=$?
+  ipw iptables -F $CI 2>/dev/null; fci=$?
 
   if [ "$IPV6_ENABLE" = 1 ] && have6; then
-    ip6tables -F $C6O 2>/dev/null
-    ip6tables -F $C6I 2>/dev/null
+    ipw ip6tables -F $C6O 2>/dev/null
+    ipw ip6tables -F $C6I 2>/dev/null
   elif have6; then
     # 从开改关：摘跳转、删链，避免配置写 0 但 v6 还在拦
-    ip6tables -D OUTPUT -j $C6O 2>/dev/null
-    ip6tables -D INPUT  -j $C6I 2>/dev/null
-    ip6tables -F $C6O 2>/dev/null; ip6tables -X $C6O 2>/dev/null
-    ip6tables -F $C6I 2>/dev/null; ip6tables -X $C6I 2>/dev/null
+    ipw ip6tables -D OUTPUT -j $C6O 2>/dev/null
+    ipw ip6tables -D INPUT  -j $C6I 2>/dev/null
+    ipw ip6tables -F ccb6_uid 2>/dev/null; ipw ip6tables -X ccb6_uid 2>/dev/null
+    ipw ip6tables -F $C6O 2>/dev/null; ipw ip6tables -X $C6O 2>/dev/null
+    ipw ip6tables -F $C6I 2>/dev/null; ipw ip6tables -X $C6I 2>/dev/null
+  fi
+
+  # 清空失败（锁被占 rc=4）就别往下灌：否则新规则加不上、旧规则还在，状态和实际对不上
+  if [ "$fco" != 0 ] || [ "$fci" != 0 ]; then
+    log "[skip] 清空规则失败（rc=$fco/$fci，锁被占），本轮保留上一轮规则"
+    return 0
   fi
 
   v4=0; v6=0
   while IFS= read -r ip; do
     [ -z "$ip" ] && continue
     if is_v4 "$ip"; then
-      iptables -A $CO -d "$ip" $JT 2>/dev/null && v4=$((v4+1))
-      iptables -A $CI -s "$ip" -j DROP 2>/dev/null
+      ipw iptables -A $CO -d "$ip" $JT 2>/dev/null && v4=$((v4+1))
+      ipw iptables -A $CI -s "$ip" -j DROP 2>/dev/null
     elif is_v6 "$ip" && [ "$IPV6_ENABLE" = 1 ] && have6; then
-      ip6tables -A $C6O -d "$ip" -j DROP 2>/dev/null && v6=$((v6+1))
-      ip6tables -A $C6I -s "$ip" -j DROP 2>/dev/null
+      ipw ip6tables -A $C6O -d "$ip" -j DROP 2>/dev/null && v6=$((v6+1))
+      ipw ip6tables -A $C6I -s "$ip" -j DROP 2>/dev/null
     fi
   done < "$IPF"
 
-  u=0
+  u=0; u6=0
+  v6on=n
+  if [ "$IPV6_ENABLE" = 1 ] && have6; then v6on=y; fi
   # 注意：BLOCK_UIDS 常写成多行字符串，空值时仍含换行，必须先去空白再判断
   if [ -n "$(echo $BLOCK_UIDS)" ] || [ "$PKG_BLOCK_ENABLE" = 1 ]; then
-    iptables -n -L ccb_uid >/dev/null 2>&1 || iptables -N ccb_uid 2>/dev/null
-    iptables -C $CO -j ccb_uid 2>/dev/null || iptables -I $CO 1 -j ccb_uid
-    iptables -F ccb_uid 2>/dev/null
+    ipw iptables -n -L ccb_uid >/dev/null 2>&1 || ipw iptables -N ccb_uid 2>/dev/null
+    jump_unique iptables $CO ccb_uid I
+    ipw iptables -F ccb_uid 2>/dev/null
+    if [ "$v6on" = y ]; then
+      # v1.2.9：按 uid 断网同步到 v6，否则同一个进程换成 v6 连接就绕过去了
+      ipw ip6tables -n -L ccb6_uid >/dev/null 2>&1 || ipw ip6tables -N ccb6_uid 2>/dev/null
+      jump_unique ip6tables $C6O ccb6_uid I
+      ipw ip6tables -F ccb6_uid 2>/dev/null
+    fi
     for id in $BLOCK_UIDS; do
       case "$id" in ''|*[!0-9]*) continue ;; esac
-      iptables -A ccb_uid -m owner --uid-owner "$id" $JT && u=$((u+1))
+      ipw iptables -A ccb_uid -m owner --uid-owner "$id" $JT && u=$((u+1))
+      [ "$v6on" = y ] && ipw ip6tables -A ccb6_uid -m owner --uid-owner "$id" -j DROP 2>/dev/null && u6=$((u6+1))
     done
     if [ "$PKG_BLOCK_ENABLE" = 1 ]; then
       for p in $PKG_LIST; do
         puid=$(pm list packages -U "$p" 2>/dev/null | awk '{print $2}' | cut -d ':' -f 2 | head -1)
         [ -z "$puid" ] && continue
-        iptables -A ccb_uid -m owner --uid-owner "$puid" $JT && u=$((u+1))
+        ipw iptables -A ccb_uid -m owner --uid-owner "$puid" $JT && u=$((u+1))
+        [ "$v6on" = y ] && ipw ip6tables -A ccb6_uid -m owner --uid-owner "$puid" -j DROP 2>/dev/null && u6=$((u6+1))
       done
     fi
   else
     # 从开改成关：摘跳转、清空并删掉空链，避免残留继续断网
-    iptables -D $CO -j ccb_uid 2>/dev/null
-    iptables -F ccb_uid 2>/dev/null; iptables -X ccb_uid 2>/dev/null
+    ipw iptables -D $CO -j ccb_uid 2>/dev/null
+    ipw iptables -F ccb_uid 2>/dev/null; ipw iptables -X ccb_uid 2>/dev/null
+    if have6; then
+      ipw ip6tables -D $C6O -j ccb6_uid 2>/dev/null
+      ipw ip6tables -F ccb6_uid 2>/dev/null; ipw ip6tables -X ccb6_uid 2>/dev/null
+    fi
   fi
 
   # 侦察链：只计数不丢包，挂在 ccb_out 末尾（RETURN 回原链继续）
   if [ "$DETECT_ENABLE" = 1 ]; then
-    iptables -n -L ccb_detect >/dev/null 2>&1 || iptables -N ccb_detect 2>/dev/null
-    iptables -C $CO -j ccb_detect 2>/dev/null || iptables -A $CO -j ccb_detect
+    ipw iptables -n -L ccb_detect >/dev/null 2>&1 || ipw iptables -N ccb_detect 2>/dev/null
+    jump_unique iptables $CO ccb_detect A
   else
-    iptables -D $CO -j ccb_detect 2>/dev/null
-    iptables -F ccb_detect 2>/dev/null; iptables -X ccb_detect 2>/dev/null
+    ipw iptables -D $CO -j ccb_detect 2>/dev/null
+    ipw iptables -F ccb_detect 2>/dev/null; ipw iptables -X ccb_detect 2>/dev/null
+    if have6; then
+      ipw ip6tables -D $C6O -j ccb6_detect 2>/dev/null
+      ipw ip6tables -F ccb6_detect 2>/dev/null; ipw ip6tables -X ccb6_detect 2>/dev/null
+    fi
   fi
 
+  v4a=$(ipw iptables -S $CO 2>/dev/null | grep -cE -- '-j (DROP|REJECT)')
+  v6a=$(ipw ip6tables -S $C6O 2>/dev/null | grep -cE -- '-j (DROP|REJECT)')
+  v4a=${v4a:-0}; v6a=${v6a:-0}
   {
     echo "updated=$(date '+%F %T')"
-    echo "v4_rules=$v4"
-    echo "v6_rules=$v6"
+    echo "v4_rules=$v4a"
+    echo "v6_rules=$v6a"
     echo "pkg_block=$PKG_BLOCK_ENABLE"
     echo "uid_rules=$u"
+    echo "uid6_rules=$u6"
     echo "dyn_total=${dyn_total:-0}"
     echo "dyn_sticky=$sticky"
+    echo "v6_dyn=$v6d"
     echo "detect=${DETECT_ENABLE:-0}"
   } > "$STAT"
 
-  log "规则已刷新：v4=$v4 v6=$v6 整包=$PKG_BLOCK_ENABLE(u=$u) 动态=${dyn_total:-0}(缓存$sticky)"
+  log "规则已刷新：v4=$v4a(本轮新增$v4) v6=$v6a(本轮新增$v6,v6源=$v6d) 整包=$PKG_BLOCK_ENABLE(u=$u u6=$u6) 动态=${dyn_total:-0}(缓存$sticky)"
 }
 
 refresh_loop() {
@@ -318,7 +402,7 @@ loop_alive() {
   p=$(loop_pid)
   [ -n "$p" ] || return 1
   kill -0 "$p" 2>/dev/null || return 1
-  tr '\0' ' ' < "/proc/$p/cmdline" 2>/dev/null | grep -q 'service\.sh' || return 1
+  cat "/proc/$p/cmdline" 2>/dev/null | tr '\0' ' ' | grep -q 'service\.sh' || return 1
   return 0
 }
 
@@ -386,7 +470,7 @@ kill_strays() {
     p=${d#/proc/}
     [ "$p" = "$$" ] && continue
     [ -n "$keep" ] && [ "$p" = "$keep" ] && continue
-    tr '\0' ' ' < "$d/cmdline" 2>/dev/null | grep -q -- "$MODDIR/$me" || continue
+    cat "$d/cmdline" 2>/dev/null | tr '\0' ' ' | grep -q -- "$MODDIR/$me" || continue
     log "清理多余实例 $me pid=$p"
     kill -9 "$p" 2>/dev/null
   done
@@ -396,7 +480,7 @@ detect_alive() {
   p=$(cat "$DPID" 2>/dev/null)
   [ -n "$p" ] || return 1
   kill -0 "$p" 2>/dev/null || return 1
-  tr '\0' ' ' < "/proc/$p/cmdline" 2>/dev/null | grep -q 'detect\.sh' || return 1
+  cat "/proc/$p/cmdline" 2>/dev/null | tr '\0' ' ' | grep -q 'detect\.sh' || return 1
   return 0
 }
 
@@ -427,7 +511,7 @@ guard_alive() {
   p=$(cat "$GPID" 2>/dev/null)
   [ -n "$p" ] || return 1
   kill -0 "$p" 2>/dev/null || return 1
-  tr '\0' ' ' < "/proc/$p/cmdline" 2>/dev/null | grep -q 'ccb-guard\.sh' || return 1
+  cat "/proc/$p/cmdline" 2>/dev/null | tr '\0' ' ' | grep -q 'ccb-guard\.sh' || return 1
   return 0
 }
 
