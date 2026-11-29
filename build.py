@@ -51,6 +51,7 @@ def main():
             info = zipfile.ZipInfo(name)
             info.external_attr = (0o100000 | mode) << 16
             info.date_time = (2026, 11, 28, 21, 10, 0)
+            info.create_system = 0
             info.compress_type = zipfile.ZIP_STORED
             z.writestr(info, data)
 
