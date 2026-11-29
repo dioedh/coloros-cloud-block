@@ -1,5 +1,5 @@
 #!/system/bin/sh
-# coloros-cloud-block 启动脚本：建链、灌规则、起自动刷新、侦察与守护（v1.2.6）
+# coloros-cloud-block 启动脚本：建链、灌规则、起自动刷新、侦察与守护（v1.2.8）
 
 MODDIR=${0%/*}
 [ "$MODDIR" = "$0" ] && MODDIR=/data/adb/modules/coloros-cloud-block
@@ -11,6 +11,7 @@ DYN=/data/adb/ccb-dyn
 DYN_N=/data/adb/ccb-dyn.new
 DYN_CUR=/data/adb/ccb-dyn.cur
 EXTRA=/data/adb/ccb-extra
+EXTRA_T=/data/adb/ccb-extra.ts
 CAND=/data/adb/ccb-candidates.tsv
 DPID=/data/local/tmp/ccb-detect.pid
 GPID=/data/local/tmp/ccb-sentinel.pid
@@ -93,6 +94,32 @@ skip_ip() {
   return 1
 }
 
+# 追加名单过期裁剪（v1.2.8）：DETECT_PROMOTE_TTL_DAYS 天没有流量命中的 IP 自动移出名单，
+# 时间戳由 detect.sh 每轮刷新到 /data/adb/ccb-extra.ts。没有时间戳的老条目按「现在」起算。
+prune_extra() {
+  [ -f "$EXTRA" ] || { rm -f "$EXTRA_T"; return 0; }
+  ttl_=${DETECT_PROMOTE_TTL_DAYS:-30}
+  case "$ttl_" in ''|*[!0-9]*) ttl_=30 ;; esac
+  [ "$ttl_" -gt 0 ] 2>/dev/null || return 0
+  now=$(date +%s)
+  ttl=$((ttl_ * 86400))
+  : > "$EXTRA.k"
+  : > "$EXTRA_T.k"
+  while read -r ip; do
+    [ -z "$ip" ] && continue
+    ts=$(awk -v i="$ip" '$1 == i {print $2; exit}' "$EXTRA_T" 2>/dev/null)
+    case "$ts" in ''|*[!0-9]*) ts=$now ;; esac
+    if [ $((now - ts)) -gt "$ttl" ] 2>/dev/null; then
+      log "[extra] 过期移除 $ip（超过 ${ttl_} 天没再出现流量）"
+      continue
+    fi
+    echo "$ip" >> "$EXTRA.k"
+    echo "$ip $ts" >> "$EXTRA_T.k"
+  done < "$EXTRA"
+  mv "$EXTRA.k" "$EXTRA" 2>/dev/null
+  if [ -s "$EXTRA_T.k" ]; then mv "$EXTRA_T.k" "$EXTRA_T" 2>/dev/null; else rm -f "$EXTRA_T.k" "$EXTRA_T"; fi
+}
+
 ensure_chains() {
   iptables -n -L $CO >/dev/null 2>&1 || iptables -N $CO
   iptables -n -L $CI >/dev/null 2>&1 || iptables -N $CI
@@ -114,7 +141,8 @@ collect_ips() {
     skip_ip "$ip" && continue
     echo "$ip" >> "$IPF"
   done
-  # 用户从候选表确认后写入的追加名单
+  # 用户从候选表确认后写入的追加名单（先按 TTL 裁一次，过期的不再进规则）
+  prune_extra
   if [ -f "$EXTRA" ]; then
     while read -r ip; do
       [ -z "$ip" ] && continue
