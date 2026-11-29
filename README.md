@@ -1,8 +1,8 @@
-# ColorOS 远程风控机制研究（coloros-cloud-block v1.2.15）
+# ColorOS 远程风控机制研究（coloros-cloud-block v1.2.16）
 
 > **免责声明 & 研究说明**：本项目仅用于技术学习、安全研究与技术原理验证，仅供学术交流参考。全部代码与文档不构成任何使用许可，不鼓励、不支持任何未经设备权利人授权的操作。完整条款见 [DISCLAIMER.md](DISCLAIMER.md)。
 
-按 2026-11-28 实测的端点清单做的独立分析模块，用于验证远程管控与统计回传链路的可达性，不改任何系统文件。安装包见 [Releases](https://github.com/dioedh/coloros-cloud-block/releases)。
+按 2026-11-28 实测的端点清单做的独立分析模块，用于验证远程管控与统计回传链路的可达性，不改任何系统文件。安装包见 [Releases](https://github.com/dioedh/coloros-cloud-block/releases)。v1.1.0 起把「上报阻断」合并进来：一份模块同时管云控下发和统计回传，不需要再单装一个上报模块。
 
 ## 工作原理
 
@@ -41,7 +41,7 @@ docs/ENDPOINTS.md  端点清单与静态表来源说明（只文档，不参与�
 META-INF/…       安装入口
 ```
 
-`README.md`、`CHANGELOG.md`、`DISCLAIMER.md`、`docs/ENDPOINTS.md` 四份文档的源文件只有一处：`build_ccb.py`（维护者本机）里对应的常量就是正文，仓库同名文件与包内副本都由它生成，改一处即可同步。
+`README.md`、`CHANGELOG.md`、`DISCLAIMER.md`、`docs/ENDPOINTS.md` 四份文档的源文件只有一处：`build_ccb.py`（维护者本机）里对应的 `README` / `CHANGELOG` / `DISCLAIMER` / `ENDPOINTS` 常量就是正文，仓库同名文件与包内副本都由它生成，改一处即可同步。
 
 ## 生效与回退
 
@@ -72,7 +72,7 @@ META-INF/…       安装入口
 - **过期自清（v1.2.8）**：晋升过的 IP 有保鲜期，`DETECT_PROMOTE_TTL_DAYS`（默认 30，写 0 = 永不过期）天内没再往外连，下一次刷新时自动移出名单并删掉规则，日志记 `[extra] 过期移除 <IP>`；时间戳存在 `/data/adb/ccb-extra.ts`，由侦察每轮把仍在连的地址推到现在
 - 手动拦某个候选：`su -c 'sh /data/adb/modules/coloros-cloud-block/ccb-promote.sh 1.2.3.4'`，IP 写入 `/data/adb/ccb-extra`，立即重建规则；`action.sh` 里能看到候选列表
 
-**侦察的边界**：只能拿到 IP、端口、uid 和上传字节，拿不到域名，也判断不了这个 IP 是不是共享 CDN。所以自动晋升的阈值（次数+字节）就是它的保险丝：偶发一次连接不会封，只有持续、且量够大的目标才会进名单。真封错了想立即撒销：把 IP 从 `/data/adb/ccb-extra` 删掉、再把它在 `/data/adb/ccb-candidates.tsv` 里的候选行一并删掉（否则下一轮侦察会因为候选还在、命中数够而把它重新升回来），然后跑一次 `service.sh`。嫌麻烦就直接让保鲜期处理——`DETECT_PROMOTE_TTL_DAYS` 天不活动自动出名单；临时完全不想被封，把 `DETECT_AUTOPROMOTE` 写 0。
+**侦察的边界**：只能拿到 IP、端口、uid 和上传字节，拿不到域名，也判断不了这个 IP 是不是共享 CDN。所以自动晋升的阈值（次数+字节）就是它的保险丝：偶发一次连接不会封，只有持续、且量够大的目标才会进名单。真封错了想立即撤销：把 IP 从 `/data/adb/ccb-extra` 删掉、再把它在 `/data/adb/ccb-candidates.tsv` 里的候选行一并删掉（否则下一轮侦察会因为候选还在、命中数够而把它重新升回来），然后跑一次 `service.sh`。嫌麻烦就直接让保鲜期处理——`DETECT_PROMOTE_TTL_DAYS` 天不活动自动出名单；临时完全不想被封，把 `DETECT_AUTOPROMOTE` 写 0。
 
 ## 守护（v1.2.1）
 
