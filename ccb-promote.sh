@@ -21,7 +21,15 @@ done
 [ "$n" -eq 0 ] && { echo "没有新增，未改动规则"; exit 1; }
 
 CCB_NO_LOOP=1 sh "$MODDIR/service.sh" >/dev/null 2>&1
-iptables -S ccb_out 2>/dev/null | grep -qF -- "-d $ip" && echo "规则已生效: $ip" || echo "请检查 ccb_out（$ip 可能被 skip_ip 过滤）"
+# 逐个确认每个新增 IP 都真的进了链（不能只看循环里最后一个 $ip）
+for vip in "$@"; do
+  echo "$vip" | grep -Eq '^[0-9]+[.][0-9]+[.][0-9]+[.][0-9]+$' || continue
+  if iptables -S ccb_out 2>/dev/null | grep -q -- "-d $vip/32 "; then
+    echo "规则已生效: $vip"
+  else
+    echo "未进链: $vip（可能被 skip_ip 过滤，如私网/回环）"
+  fi
+done
 echo "追加名单: $(tr '\n' ' ' < "$EXTRA")"
-echo "出站规则数: $(iptables -S ccb_out | grep -c DROP)"
+echo "出站拦截数: $(iptables -S ccb_out | grep -cE -- '-j (DROP|REJECT)')"
 echo "$(date '+%F %T') [promote] 新增 $n 条: $*" >> "$LOG"

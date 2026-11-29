@@ -30,6 +30,15 @@ if [ -f "$GPID" ]; then
   [ -n "$p" ] && kill -9 "$p" 2>/dev/null
 fi
 
+# 兜底：pid 文件可能被系统清理或删掉，按 cmdline 把本模块残留进程扫干净
+# （它自己 $$ 要排除，否则会把自己的卸载流程杀掉）
+for d in /proc/[0-9]*; do
+  p=${d#/proc/}
+  [ "$p" = "$$" ] && continue
+  tr '\0' ' ' < "$d/cmdline" 2>/dev/null | grep -q 'coloros-cloud-block' || continue
+  kill -9 "$p" 2>/dev/null
+done
+
 for c in ccb_out ccb_in; do
   iptables -D OUTPUT -j "$c" 2>/dev/null
   iptables -D INPUT  -j "$c" 2>/dev/null
