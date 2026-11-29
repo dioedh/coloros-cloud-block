@@ -14,6 +14,9 @@ on:
       - 'action.sh'
       - 'customize.sh'
       - 'README.md'
+      - 'CHANGELOG.md'
+      - 'DISCLAIMER.md'
+      - 'docs/ENDPOINTS.md'
       - 'build.py'
 
 permissions:
