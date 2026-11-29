@@ -21,6 +21,13 @@ NEWK=/data/adb/ccb-newpkg.k
 BBNS=/data/adb/magisk/busybox
 
 log() { echo "$(date '+%F %T') [detect] $*" >> "$LOG"; }
+
+# 数值配置兜底（同 service.sh）：空值/非数字按默认，低于下限按下限，避免忙循环
+cfg_num() { v=$1; d=$2; m=$3
+  case "$v" in ''|*[!0-9]*) v=$d ;; esac
+  [ "$v" -lt "$m" ] 2>/dev/null && v=$m
+  echo "$v"
+}
 # 单次模式（自检/手动采样）不写 pid 文件：写了会把常驻进程的 pid 覆盖成已退出的 pid，
 # 于是 service.sh 误判「侦察没在跑」又起一个，变成两个进程。
 [ "${DETECT_ONESHOT:-0}" = 1 ] || echo $$ > "$DPID"
@@ -204,7 +211,7 @@ counters() {
 merge_and_add() {
   now=$(date +%s)
   ttl=$(( ${DETECT_TTL_DAYS:-30} * 86400 ))
-  max=${DETECT_MAX:-50}
+  max=$(cfg_num "${DETECT_MAX:-50}" 50 1)
   # 旧候选：更新字节与命中，剔除过期
   awk -F'|' -v now="$now" -v ttl="$ttl" -v obs="$OBS" -v cnt="$CNT" '
     BEGIN {
@@ -262,5 +269,5 @@ while :; do
   counters
   merge_and_add
   [ "${DETECT_ONESHOT:-0}" = 1 ] && exit 0
-  sleep "${DETECT_INTERVAL:-60}"
+  sleep "$(cfg_num "${DETECT_INTERVAL:-60}" 60 30)"
 done
