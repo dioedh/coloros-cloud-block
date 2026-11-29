@@ -1,5 +1,39 @@
 # 更新记录
 
+## v1.2.6（2026-11-29）
+
+- 修正：侦察/守护进程的“是否已在跑”判断只看 pid 文件（`/data/local/tmp/ccb-detect.pid`、`ccb-sentinel.pid`）。pid 文件被系统清理或手动删掉后，`service.sh` 会再起一个实例，旧进程变成孤儿继续跑——实测删掉 pid 文件后出现 2 个侦察 + 2 个守护，采样和守护都变双份。
+- 修法：新增 `kill_strays()`，按 `/proc/<pid>/cmdline` 匹配本模块脚本路径，只保留 pid 文件登记（或即将启动）的那个；侦察开启/关闭、守护开启/关闭四条路径都调用。
+- 卸载脚本也加了同样的兜底扫描，排除自身 pid，避免模块卸载后还有进程循环重建规则。
+- 测试：`ccb-fulltest.sh` 新增第 29、30 项断言（断言总数 28 → 30）：先手动多起一个侦察进程确认出现双实例，再删掉 pid 文件，确认 `service.sh` 能收掉孤儿、只剩单实例。
+- 修正：`build_ccb.py` 里 `tr '\0'` 被 Python 当成 NUL 转义，`service.sh`/`uninstall.sh` 曾带真实 NUL 字节；现在写成 `tr '\\0'`，产出的是文本 `\0`。
+
+## v1.2.5（2026-11-29）
+
+- 修正：`REFRESH_INTERVAL` 没有数值校验，填 0 时刷新循环变成忙循环——实测 3 秒写出 11 行日志，等于每秒重新解析一次域名并重建一次规则。现在走 `cfg_num` 兜底：非数字按 3600、最小 30 秒。
+- 修正：`DETECT_INTERVAL` 同样没有校验，填 0 时侦察进程常驻采样——实测 3 秒 CPU tick 增量 19（约 6% 单核）。现在最小 30 秒。
+- 修正：`DETECT_MAX` 非数字时 `[ -lt ]` 报错走 false，候选计数规则静默失效；`LOG_MAX` 非数字时比较报错，日志被异常频繁裁剪。两者都加了兜底（最小 1 / 最小 4096）。
+- 修正：`ccb-promote.sh` 末尾还在用 `grep -c DROP` 统计，REJECT 之后会打印「出站规则数: 0」；改成 `DROP|REJECT` 并把标签改为“出站拦截数”。
+- 修正：`ccb-promote.sh` 多 IP 场景只用循环里最后一个 `$ip` 做「规则已生效」校验，前面的 IP 不确认；现在逐个校验，且用 `-d <ip>/32 ` 精确匹配（避免 `1.1.1.12` 被 `1.1.1.1` 误判）。
+- 修正：入站链 `ccb_in` 恢复为 `DROP`。REJECT 会给对端回 ICMP port unreachable，等于暴露“设备在且端口是关的”，比静默丢弃更容易被识别；只让出站用 REJECT。
+- 测试：v1.2.5 时 28 项断言不变，全部通过；另用一次性探针验证了间隔为 0 时的行为。
+
+## v1.2.4（2026-11-29）
+
+- 终止动作从 `DROP` 改为 `REJECT --reject-with icmp-port-unreachable`，新增配置项 `REJECT_ENABLE`（默认 1，改 0 回到旧行为）。
+- 原因：`DROP` 在对端表现为超时，应用（手机管家、DCS 采集）会持续重连并耗电。实测 `curl` 到被拦网关要等 3.0 秒才失败。
+- 实测（设备本机 OUTPUT 链临时探针，同一目标）：`DROP` 3.002 秒；`-p tcp -j REJECT --reject-with tcp-reset` 3.006 秒（没有改善，且不加 `-p tcp` 时内核直接报 `Invalid argument`）；`-j REJECT --reject-with icmp-port-unreachable` 0.001 秒。因此放弃 tcp-reset，统一用 icmp-port-unreachable，同时覆盖 UDP，不需要拆成两条规则。
+- 覆盖范围：静态表、动态表、追加名单、按 uid 断网四条路径统一走这个动作；IPv6 链仍用 `DROP`（当前无 v6 记录，避免 ip6tables 拒绝类型差异）。
+- 测试：`ccb-fulltest.sh` 的 `drops()` 改为统计 `DROP|REJECT`，断言数与逻辑不变（28 项）。
+
+## v1.2.3（2026-11-29）
+
+- 新增动态表条数上限 `DYNAMIC_MAX`（默认 40）：本轮解析到的地址优先保留，其余按时间新→旧补，超出上限丢掉最旧的，日志记 `[动态表超出上限 …]`。
+- 原因：`DYNAMIC_STICKY_HOURS=24` 会把一天内解析过的所有边缘节点都留着。实测规则数从 31 涨到 56、动态表 22 → 52（其中 32 条是粘性缓存），多出来的一批是安徽本地 CDN 节点（`117.x`、`121.226.x`、`123.148.x`、`223.244.x`、`60.167.x` 等），这类节点常被其它业务共用，规则越多误伤面越大。
+- 取舍：上限裁的是旧缓存，不动本轮解析结果，所以 IP 漂移仍跟得住；被裁掉的是「这一小时没再解析到」的历史边缘节点，最坏情况是某个旧节点重新启用时短暂漏拦，等下一轮解析到就会补回。
+- `config.conf` 第 2 节新增 `DYNAMIC_MAX`，`README` 补对应说明。
+- 测试：`ccb-fulltest.sh` 新增第 28 项断言（把上限临时压到 10，验证动态表真被裁到 1..10 条后复原），全量断言 27 → 28 项。
+
 ## v1.2.2（2026-11-29）
 
 - 新增「新包首次联网」：`detect.sh` 每轮用 `pm list packages -U` 重建包表并保留上一轮（`/data/adb/ccb-pkgmap.prev`），两轮比对出新出现的包，写进 `/data/adb/ccb-newpkgs.tsv`（uid、包名、发现时间、首次联网时间、首个目标 IP:端口/协议）。
@@ -27,7 +61,7 @@
 - `config.conf` 新增第 7 节：`DETECT_ENABLE` / `DETECT_INTERVAL` / `DETECT_MAX` / `DETECT_TTL_DAYS` / `DETECT_UIDS` / `DETECT_PKGS`。
 - `action.sh` 增加候选列表与侦察进程状态；`uninstall.sh` 增加停侦察进程、删 `ccb_detect` 链、清候选与缓存文件。
 - 修正：`CCB_NO_LOOP=1` 原先在侦察段之前退出，导致热加载后 `detect=1` 但进程没起来；现在单次模式也会启停侦察。
-- 修正：手机端 toybox awk 对同一行多个 `"|"` 拼接会报 `non-terminated string`，改为 `sep` 变量与 `OFS` 拼接，候选的字节与命中计数恢复正常更新。
+- 修正：手机端 toybox awk 对同一行多个 `|` 拼接会报 `non-terminated string`，改为 `sep` 变量与 `OFS` 拼接，候选的字节与命中计数恢复正常更新。
 - 修正：包名映射去掉 `pm list packages -U` 输出里的 `package:` 前缀。
 
 ## v1.1.0（2026-11-28）
