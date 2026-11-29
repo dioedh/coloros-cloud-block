@@ -7,6 +7,8 @@ LOG=/data/adb/ccb.log
 CAND=/data/adb/ccb-candidates.tsv
 IPF=/data/adb/ccb-ips
 EXTRA=/data/adb/ccb-extra
+EXTRA_T=/data/adb/ccb-extra.ts
+PLIST=/data/adb/ccb-promote.tmp
 DPID=/data/local/tmp/ccb-detect.pid
 UIDC=/data/adb/ccb-detect-uids
 WATCH=/data/adb/ccb-watch.tmp
@@ -254,6 +256,62 @@ merge_and_add() {
   sort -u "$CAND" -o "$CAND" 2>/dev/null
 }
 
+# 自动晋升（v1.2.7）：候选命中次数与累计上传都达标，就写进追加名单并重建一次规则。
+# 阈值、每轮条数、总开关都走 config.conf；追加名单自身封顶 200 条，防止长期膨胀。
+auto_promote() {
+  [ "${DETECT_AUTOPROMOTE:-1}" = 1 ] || return 0
+  [ -s "$CAND" ] || return 0
+  hits=$(cfg_num "${DETECT_PROMOTE_HITS:-3}" 3 1)
+  bytes=$(cfg_num "${DETECT_PROMOTE_BYTES:-65536}" 65536 1024)
+  lim=$(cfg_num "${DETECT_PROMOTE_MAX:-5}" 5 1)
+  el=0
+  [ -f "$EXTRA" ] && el=$(wc -l < "$EXTRA" 2>/dev/null)
+  el=${el:-0}
+  if [ "$el" -ge 200 ] 2>/dev/null; then
+    log "追加名单已达 200 条，暂停自动晋升"
+    return 0
+  fi
+  awk -F'|' -v h="$hits" -v b="$bytes" '
+    $4 != "" && ($8 + 0) >= h && ($7 + 0) >= b { print $4 }' "$CAND" 2>/dev/null     | sort -u | head -n "$lim" > "$PLIST" 2>/dev/null
+  [ -s "$PLIST" ] || { rm -f "$PLIST"; return 0; }
+  n=0
+  while read -r ip; do
+    [ -z "$ip" ] && continue
+    is_v4 "$ip" || continue
+    skip_ip "$ip" && continue
+    grep -qxF "$ip" "$IPF" 2>/dev/null && continue
+    grep -qxF "$ip" "$EXTRA" 2>/dev/null && continue
+    echo "$ip" >> "$EXTRA"
+    [ -f "$EXTRA_T" ] || : > "$EXTRA_T"
+    ts_now=$(date +%s)
+    awk -v i="$ip" -v t="$ts_now" '$1 != i {print} END {print i, t}' "$EXTRA_T" > "$EXTRA_T.n" 2>/dev/null       && mv "$EXTRA_T.n" "$EXTRA_T" 2>/dev/null
+    log "[auto] 自动晋升 $ip（命中≥$hits 次、上传≥$bytes 字节）"
+    n=$((n+1))
+  done < "$PLIST"
+  rm -f "$PLIST"
+  [ "$n" -eq 0 ] && return 0
+  log "[auto] 本轮晋升 $n 个地址，重建规则"
+  CCB_NO_LOOP=1 sh "$MODDIR/service.sh" >/dev/null 2>&1
+}
+
+# 追加名单时间戳维护（v1.2.8）：本轮仍在往外连的已晋升 IP 把时间戳推到 now，
+# 没出现的保留旧值；service.sh 刷新时按 DETECT_PROMOTE_TTL_DAYS 裁剪。
+touch_extra() {
+  [ -f "$EXTRA" ] || return 0
+  now=$(date +%s)
+  cut -d' ' -f2 "$OBS" 2>/dev/null | sort -u > "$PLIST" 2>/dev/null
+  : > "$EXTRA_T.n"
+  while read -r ip; do
+    [ -z "$ip" ] && continue
+    ts=$(awk -v i="$ip" '$1 == i {print $2; exit}' "$EXTRA_T" 2>/dev/null)
+    case "$ts" in ''|*[!0-9]*) ts=$now ;; esac
+    grep -qxF "$ip" "$PLIST" 2>/dev/null && ts=$now
+    echo "$ip $ts" >> "$EXTRA_T.n"
+  done < "$EXTRA"
+  rm -f "$PLIST"
+  mv "$EXTRA_T.n" "$EXTRA_T" 2>/dev/null
+}
+
 while :; do
   load_cfg
   [ "${DETECT_ENABLE:-0}" = 1 ] || exit 0
@@ -268,6 +326,8 @@ while :; do
   sort -u "$OBS" -o "$OBS" 2>/dev/null
   counters
   merge_and_add
+  touch_extra
+  auto_promote
   [ "${DETECT_ONESHOT:-0}" = 1 ] && exit 0
   sleep "$(cfg_num "${DETECT_INTERVAL:-60}" 60 30)"
 done
