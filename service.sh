@@ -1,5 +1,5 @@
 #!/system/bin/sh
-# coloros-cloud-block 启动脚本：建链、灌规则、起自动刷新、侦察与守护（v1.2.2）
+# coloros-cloud-block 启动脚本：建链、灌规则、起自动刷新、侦察与守护（v1.2.6）
 
 MODDIR=${0%/*}
 [ "$MODDIR" = "$0" ] && MODDIR=/data/adb/modules/coloros-cloud-block
@@ -25,10 +25,19 @@ C6I=ccb6_in
 
 log() { echo "$(date '+%F %T') $*" >> "$LOG"; }
 
+# 数值配置兜底：空值或非数字按默认，低于下限按下限。
+# 没有这层兜底时，REFRESH_INTERVAL=0 会让刷新循环变成忙循环（每秒重解析一次域名），
+# DETECT_INTERVAL=0 会让侦察进程常驻吃 CPU。
+cfg_num() { v=$1; d=$2; m=$3
+  case "$v" in ''|*[!0-9]*) v=$d ;; esac
+  [ "$v" -lt "$m" ] 2>/dev/null && v=$m
+  echo "$v"
+}
+
 # 日志轮转：先按 300 行，再按 50 行，最后按字节硬截断 LOG_MAX
 rot() {
   [ -f "$LOG" ] || return 0
-  max=${LOG_MAX:-131072}
+  max=$(cfg_num "${LOG_MAX:-131072}" 131072 4096)
   sz=$(wc -c < "$LOG" 2>/dev/null)
   [ -z "$sz" ] && return 0
   [ "$sz" -le "$max" ] 2>/dev/null && return 0
@@ -69,7 +78,7 @@ resolve() {
   ping -c 1 -W 2 "$h" 2>/dev/null | awk 'NR==1{gsub(/[()]/,"",$3); if ($3 ~ /^[0-9a-fA-F:.]+$/) print $3}'
 }
 
-is_v4() { echo "$1" | grep -Eq '^[0-9]+\.[0-9]+\.[0-9]+\.[0-9]+/?[0-9]*$'; }
+is_v4() { echo "$1" | grep -Eq '^[0-9]+\.$'; }
 is_v6() { case "$1" in *:*) return 0 ;; *) return 1 ;; esac; }
 have6() { command -v ip6tables >/dev/null 2>&1; }
 
@@ -151,6 +160,20 @@ collect_ips() {
       done < "$DYN_CUR"
       sort -u "$DYN_CUR" > "$DYN_CUR.u" 2>/dev/null && mv "$DYN_CUR.u" "$DYN_CUR"
       mv "$DYN_N" "$DYN" 2>/dev/null
+      # 动态表上限（DYNAMIC_MAX）：本轮解析到的地址优先保留，剩下的按时间新→旧补，
+      # 超出上限就丢掉最旧的，避免粘性缓存把规则数越堆越多、波及到共用的边缘节点
+      max_=${DYNAMIC_MAX:-40}
+      case "$max_" in ''|*[!0-9]*) max_=40 ;; esac
+      dlines=$(wc -l < "$DYN" 2>/dev/null); dlines=${dlines:-0}
+      if [ "$dlines" -gt "$max_" ] 2>/dev/null; then
+        awk -v now="$now" '{ if ($2 == now) print 0, $0; else print 1, $0 }' "$DYN"           | sort -k1,1n -k3,3nr | head -n "$max_" | cut -d' ' -f2- > "$DYN.k" 2>/dev/null
+        [ -s "$DYN.k" ] && mv "$DYN.k" "$DYN"
+        awk 'NR == FNR { keep[$1] = 1; next } ($1 in keep)' "$DYN" "$DYN_CUR" > "$DYN_CUR.t" 2>/dev/null
+        [ -s "$DYN_CUR.t" ] && mv "$DYN_CUR.t" "$DYN_CUR"
+        sticky=$(( $(wc -l < "$DYN_CUR" 2>/dev/null) - $(awk -v now="$now" '$2 == now' "$DYN" 2>/dev/null | wc -l) ))
+        [ "$sticky" -lt 0 ] 2>/dev/null && sticky=0
+        log "动态表超出上限 ${max_} 条，已裁到 $(wc -l < "$DYN" 2>/dev/null) 条（本轮解析到的优先）"
+      fi
       dyn_total=$(wc -l < "$DYN_CUR" 2>/dev/null); dyn_total=${dyn_total:-0}
       [ "$sticky" -gt 0 ] && log "动态缓存保留 $sticky 条（${sh_}h 内有效）"
     else
@@ -165,6 +188,14 @@ collect_ips() {
 
 apply_rules() {
   load_cfg                     # 每次刷新都重读配置，改 config 后不用重启循环
+  # 终止动作：REJECT 让连接立刻失败，避免 DROP 黑洞造成应用反复重连。
+  # 实测本机 OUTPUT 路径下 tcp-reset 并不缩短失败时间（仍等 3s 超时），
+  # 而 icmp-port-unreachable 约 1ms 就失败，所以统一用后者。
+  if [ "${REJECT_ENABLE:-1}" = 1 ]; then
+    JT='-j REJECT --reject-with icmp-port-unreachable'
+  else
+    JT='-j DROP'
+  fi
   ensure_chains
   collect_ips
 
@@ -190,7 +221,7 @@ apply_rules() {
   while IFS= read -r ip; do
     [ -z "$ip" ] && continue
     if is_v4 "$ip"; then
-      iptables -A $CO -d "$ip" -j DROP 2>/dev/null && v4=$((v4+1))
+      iptables -A $CO -d "$ip" $JT 2>/dev/null && v4=$((v4+1))
       iptables -A $CI -s "$ip" -j DROP 2>/dev/null
     elif is_v6 "$ip" && [ "$IPV6_ENABLE" = 1 ] && have6; then
       ip6tables -A $C6O -d "$ip" -j DROP 2>/dev/null && v6=$((v6+1))
@@ -206,13 +237,13 @@ apply_rules() {
     iptables -F ccb_uid 2>/dev/null
     for id in $BLOCK_UIDS; do
       case "$id" in ''|*[!0-9]*) continue ;; esac
-      iptables -A ccb_uid -m owner --uid-owner "$id" -j DROP && u=$((u+1))
+      iptables -A ccb_uid -m owner --uid-owner "$id" $JT && u=$((u+1))
     done
     if [ "$PKG_BLOCK_ENABLE" = 1 ]; then
       for p in $PKG_LIST; do
         puid=$(pm list packages -U "$p" 2>/dev/null | awk '{print $2}' | cut -d ':' -f 2 | head -1)
         [ -z "$puid" ] && continue
-        iptables -A ccb_uid -m owner --uid-owner "$puid" -j DROP && u=$((u+1))
+        iptables -A ccb_uid -m owner --uid-owner "$puid" $JT && u=$((u+1))
       done
     fi
   else
@@ -246,7 +277,7 @@ apply_rules() {
 
 refresh_loop() {
   while :; do
-    sleep "${REFRESH_INTERVAL:-3600}"
+    sleep "$(cfg_num "${REFRESH_INTERVAL:-3600}" 3600 30)"
     CCB_NO_LOOP=1 sh "$MODDIR/service.sh" >/dev/null 2>&1
     rot
   done
@@ -266,7 +297,7 @@ loop_alive() {
 # 清掉不是当前 pid 的其他刷新循环（历史上出现过两条循环并存）
 kill_dupes() {
   keep=$(loop_pid)
-  iv=${REFRESH_INTERVAL:-3600}
+  iv=$(cfg_num "${REFRESH_INTERVAL:-3600}" 3600 30)
   ps -A -o PID,PPID,ARGS 2>/dev/null | awk -v iv="$iv" '$3 == "sleep" && $4 == iv {print $2}' | sort -u > "$PIDF.dupes"
   while read -r p; do
     [ -z "$p" ] && continue
@@ -285,7 +316,7 @@ kill_dupes() {
 }
 
 start_loop() {
-  iv=${REFRESH_INTERVAL:-3600}
+  iv=$(cfg_num "${REFRESH_INTERVAL:-3600}" 3600 30)
   : > "$PIDF"
   if command -v setsid >/dev/null 2>&1; then
     setsid sh -c "echo \$\$ > '$PIDF'; while :; do sleep $iv; CCB_NO_LOOP=1 sh '$MODDIR/service.sh' >/dev/null 2>&1; done" >/dev/null 2>&1 &
@@ -319,6 +350,20 @@ if [ "$DYNAMIC_ENABLE" = 1 ] && [ "$CCB_NO_LOOP" != 1 ]; then
 fi
 
 # ---- 侦察进程 ----
+# 按 cmdline 扫描本模块同名脚本的实例，只留 keep 指定的那一个。
+# pid 文件被系统清理或丢失时，光看 pid 文件会漏掉仍在跑的孤儿（会变成双份采样/双份守护）。
+kill_strays() {
+  me=$1; keep=$2
+  for d in /proc/[0-9]*; do
+    p=${d#/proc/}
+    [ "$p" = "$$" ] && continue
+    [ -n "$keep" ] && [ "$p" = "$keep" ] && continue
+    tr '\0' ' ' < "$d/cmdline" 2>/dev/null | grep -q -- "$MODDIR/$me" || continue
+    log "清理多余实例 $me pid=$p"
+    kill -9 "$p" 2>/dev/null
+  done
+}
+
 detect_alive() {
   p=$(cat "$DPID" 2>/dev/null)
   [ -n "$p" ] || return 1
@@ -331,16 +376,19 @@ stop_detect() {
   p=$(cat "$DPID" 2>/dev/null)
   [ -n "$p" ] && kill -9 "$p" 2>/dev/null
   rm -f "$DPID"
+  kill_strays detect.sh ""
 }
 
 if [ "$DETECT_ENABLE" = 1 ]; then
   if detect_alive; then
+    kill_strays detect.sh "$(cat "$DPID")"
     log "侦察进程已在运行 pid=$(cat "$DPID")，跳过"
   else
+    kill_strays detect.sh ""
     : > "$DPID"
     setsid sh "$MODDIR/detect.sh" >/dev/null 2>&1 &
     sleep 1
-    log "侦察进程已启动 pid=$(cat "$DPID") 间隔=${DETECT_INTERVAL:-60}s"
+    log "侦察进程已启动 pid=$(cat "$DPID") 间隔=$(cfg_num "${DETECT_INTERVAL:-60}" 60 30)s"
   fi
 else
   stop_detect
@@ -358,10 +406,12 @@ guard_alive() {
 if [ "${GUARD_ENABLE:-1}" = 1 ]; then
   if [ "$CCB_NO_LOOP" != 1 ]; then
     if guard_alive; then
+      kill_strays ccb-guard.sh "$(cat "$GPID")"
       log "守护进程已在运行 pid=$(cat "$GPID")，跳过"
     else
       old=$(cat "$GPID" 2>/dev/null)
       [ -n "$old" ] && kill -9 "$old" 2>/dev/null
+      kill_strays ccb-guard.sh ""
       : > "$GPID"
       setsid sh "$MODDIR/ccb-guard.sh" >/dev/null 2>&1 &
       sleep 1
