@@ -1,4 +1,4 @@
-# ColorOS 远程风控机制研究（coloros-cloud-block v1.2.16）
+# ColorOS 远程风控机制研究（coloros-cloud-block v1.3.2）
 
 > **免责声明 & 研究说明**：本项目仅用于技术学习、安全研究与技术原理验证，仅供学术交流参考。全部代码与文档不构成任何使用许可，不鼓励、不支持任何未经设备权利人授权的操作。完整条款见 [DISCLAIMER.md](DISCLAIMER.md)。
 
@@ -30,6 +30,7 @@ config.conf      配置（9 节：静态 IP 表、动态域名表、刷新间隔
 service.sh       启动：建链、灌规则、起自动刷新
 detect.sh        侦察：采样连接表，记录新上传目标（达标自动晋升）
 ccb-guard.sh     守护：进程/链异常时自动重建（v1.2.1 新增）
+ccb-volkey.sh    音量+入口：面具在前台时连按两次音量+打开作者仓库列表（v1.3.2 新增）
 ccb-promote.sh   把确认过的候选 IP 写入追加名单并立即生效
 uninstall.sh     卸载：摘链、删链、停刷新、清残留
 action.sh        模块操作按钮：显示状态与命中计数
@@ -99,6 +100,17 @@ META-INF/…       安装入口
 - 开关都在 config 第 9 节：`NEWPKG_ENABLE`（默认 1，改 0 后不再比对包表也不再并名单）、`NEWPKG_DAYS`（默认 7 天观察窗口）
 
 它回答的是「有没有名单外的应用在往外传」，仍然答不了「传的是哪个域名」。
+
+## 音量+入口（v1.3.2）
+
+宣传用的一个入口，不碰系统按键行为：
+
+- 面具 App 处于前台时，**连按两次音量+（2 秒内）** 才用浏览器打开 `VOLKEY_REPO_URL`（默认作者仓库列表 `https://github.com/dioedh?tab=repositories`）。单按只当普通调音量，避免在面具里调音量时误跳。
+- 判定只看窗口焦点（`dumpsys window` 里的 `mCurrentFocus` 是否为面具包名），不在面具前台就完全不动作，音量键照常调音量。
+- 配置值按整条读回（`VOLKEY_REPO_URL` 里带 `=` 不会被截断）。
+- 关闭方式：`config.conf` 第 11 节把 `VOLKEY_REPO_ENABLE` 写 0，跑一次 `service.sh`，监听进程退出、pid 文件清理，音量键回到系统默认。
+- 监听进程先探测出真正能读的音量键设备再常驻 `getevent`（不再把多台设备一起塞给 getevent 导致空转），单实例，pid 记在 `/data/local/tmp/ccb-volkey.pid`，`action.sh` 里有开关状态行。
+- 原有的「点操作按钮跳转」开关 `REPO_OPEN` 仍然独立工作，两者互不影响。
 
 ## 与同类模块共存
 - 若已装 symp，两者的 DROP 规则会叠加，不会互相破坏，但属于重复劳动；建议只留一个。
