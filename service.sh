@@ -565,52 +565,41 @@ else
   rm -f "$GPID"
 fi
 
-# ---- 音量+跳作者仓库（v1.3.1）----
-volkey_alive() {
-  p=$(cat "$VPID" 2>/dev/null)
-  [ -n "$p" ] || return 1
-  kill -0 "$p" 2>/dev/null || return 1
-  cat "/proc/$p/cmdline" 2>/dev/null | tr '\0' ' ' | grep -q 'ccb-volkey\.sh' || return 1
-  return 0
-}
+# ---- 音量键跳转（v1.4.3 起改为 action.sh 按需读键，不再常驻监听）----
+# 老版本会在这里 setsid 一个 ccb-volkey.sh 常驻 getevent。现在不起了：
+# 只有点「操作」按钮时才读一次按键，平时音量键不经过模块。
+# 从旧版升级上来时，这里按 cmdline 把可能还在跑的旧监听连同它的 getevent 收掉。
+p=$(cat "$VPID" 2>/dev/null)
+[ -n "$p" ] && kill -9 "$p" 2>/dev/null
+rm -f "$VPID"
+for d in /proc/[0-9]*; do
+  pp=${d#/proc/}
+  [ "$pp" = "$$" ] && continue
+  case "$(cat "$d/cmdline" 2>/dev/null | tr '\0' ' ')" in
+    *ccb-volkey.sh*) kill -9 "$pp" 2>/dev/null ;;
+  esac
+done
+rm -f /data/local/tmp/ccb-volkey.fifo
+: > /dev/null 2>&1
 
-if [ "${VOLKEY_REPO_ENABLE:-1}" = 1 ]; then
-  if true; then
-    if volkey_alive; then
-      log "音量键监听已在运行 pid=$(cat "$VPID")，跳过"
-    else
-      old=$(cat "$VPID" 2>/dev/null)
-      [ -n "$old" ] && kill -9 "$old" 2>/dev/null
-      kill_strays ccb-volkey.sh ""
-      # -9 强杀会留下还在读设备的 getevent，起新的之前先收尸
-      sh "$MODDIR/ccb-volkey.sh" --reap >/dev/null 2>&1
-      # 旧实例可能还在收尾（它每秒核对 pid 文件，最迟几秒自己退），等它走完再起新的，
-      # 否则会出现「两个监听」的短暂重叠
-      i=0
-      while [ "$i" -lt 3 ]; do
-        ps -A -o ARGS 2>/dev/null | grep -q '[c]cb-volkey[.]sh' || break
-        sleep 1; i=$((i+1))
-      done
-      setsid sh "$MODDIR/ccb-volkey.sh" >/dev/null 2>&1 &
-      sleep 1
-      log "音量键监听已启动 pid=$(cat "$VPID")（面具前台按音量+ 打开作者仓库）"
-    fi
+# ---- WebUI 状态快照（v1.4.5）----
+# 这台机的 KSU WebUI 宿主里 exec/spawn 叫得到但不回传结果、命令副作用也不落盘，
+# 页面因此改成直读这份由 root 定时写好的快照，全程不经过 exec。
+# 放在单次模式退出之前：热加载也要把这条快照循环补起来。
+SNAPF=/data/local/tmp/ccb-snap.pid
+if [ -d "$MODDIR/webroot" ]; then
+  sp=$(cat "$SNAPF" 2>/dev/null)
+  if [ -n "$sp" ] && kill -0 "$sp" 2>/dev/null; then
+    cat "/proc/$sp/cmdline" 2>/dev/null | tr '\0' ' ' | grep -q 'ccb-snap' || sp=""
+  else
+    sp=""
   fi
-else
-  # 停止顺序：先撤 pid 文件（监听每秒核对身份，发现不是自己就自己退，不依赖 trap 能不能跑），
-  # 等它退；再 TERM、再 -9 兜底，最后 --reap 收掉万一被 -9 抢先时留下的 getevent
-  p=$(cat "$VPID" 2>/dev/null)
-  if [ -n "$p" ]; then
-    rm -f "$VPID"
-    sleep 3
-    kill "$p" 2>/dev/null
+  if [ -z "$sp" ]; then
+    setsid sh -c "echo \$\$ > '$SNAPF'; while :; do sh '$MODDIR/webroot/state.sh' > '$MODDIR/webroot/ccb-live.tmp' 2>&1; mv -f '$MODDIR/webroot/ccb-live.tmp' '$MODDIR/webroot/ccb-live.txt'; sleep 5; done" >/dev/null 2>&1 &
     sleep 1
-    kill -9 "$p" 2>/dev/null
+    log "WebUI 状态快照循环已启动 pid=$(cat "$SNAPF" 2>/dev/null)（5s）"
   fi
-  sh "$MODDIR/ccb-volkey.sh" --reap >/dev/null 2>&1
-  rm -f /data/local/tmp/ccb-volkey.fifo
-  log "音量键监听已关闭（VOLKEY_REPO_ENABLE=0）"
 fi
 
-# 单次模式（热加载/测试）在侦察处理完后再退出
+# 单次模式（热加载/测试）在侦察与快照处理完后再退出
 [ "$CCB_NO_LOOP" = 1 ] && exit 0
