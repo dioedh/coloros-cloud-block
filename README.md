@@ -20,7 +20,7 @@
 - 终止动作（v1.2.4）：默认用 `REJECT --reject-with icmp-port-unreachable` 而不是 `DROP`，连接立刻失败，应用不会拖着反复重连；想回到静默黑洞把 `REJECT_ENABLE=0` 即可。实测同一目标 `DROP` 要等 3.0 秒超时，`REJECT` 约 1 毫秒失败。
 - 上传目标侦察（v1.2.0 新增，v1.2.10 起默认只观察）：`detect.sh` 按间隔采样 socket 表，把监视 uid 连到的新目标记进候选表，并用只计数不丢包的 `ccb_detect` / `ccb6_detect` 链量上传字节（v4/v6 各一条，规则按 `uid + 目的 IP` 记，端口不拆）；自动晋升默认关（`DETECT_AUTOPROMOTE=0`），需要时手动跑 `ccb-promote.sh`。
 
-不写 hosts、不挂载 system 分区，因此不会和做 hosts 绑定的模块（例如 ghsni 系列）抢文件。
+不写 hosts、不挂载 system 分区。
 
 ## 目录
 
@@ -111,11 +111,6 @@ META-INF/…       安装入口
 - 关闭方式：`config.conf` 第 11 节把 `VOLKEY_REPO_ENABLE` 写 0，跑一次 `service.sh`，监听进程退出、pid 文件清理，音量键回到系统默认。
 - 监听进程先探测出真正能读的音量键设备再常驻 `getevent`（不再把多台设备一起塞给 getevent 导致空转），单实例，pid 记在 `/data/local/tmp/ccb-volkey.pid`，`action.sh` 里有开关状态行。
 - 原有的「点操作按钮跳转」开关 `REPO_OPEN` 仍然独立工作，两者互不影响。
-
-## 与同类模块共存
-- 若已装 symp，两者的 DROP 规则会叠加，不会互相破坏，但属于重复劳动；建议只留一个。
-- 不要再装 coloros-report-block：断 uid 与上报网关已合并进本模块，重复安装只是多一套壳链。
-- 与本机 ghsni 代理模块无冲突：一个走 nat 表 REDIRECT，一个走 filter 表 DROP，链名也不重叠。
 
 ## 发版流程（维护者）
 
