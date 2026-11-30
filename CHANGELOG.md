@@ -1,5 +1,38 @@
 # 更新记录
 
+## v1.3.3（2026-11-30）
+
+- 修 `ccb-volkey.sh` 关闭/重启后残留孤儿 `getevent`：真正的读端是 `timeout` 的子进程，原来只 `kill -9` 掉 `timeout`，子进程继续读 `/dev/input`（实测关闭监听后仍剩 1 个，要等下次按键写已关闭的管道才退出）。根因还有一层：读循环是整块阻塞的 `while read ... done < FIFO`，mksh 在 `read` 阻塞期间不执行 trap，实测 TERM 发了两次脚本还活着，`service.sh` 只能 `kill -9`，trap 等于从来不会跑。现在读循环改成每秒醒一次的 `read -t 1`，trap 能立刻生效；另加 `ccb-volkey.sh --reap` 兜底收尸（按 fd1 指向本模块 FIFO 找 getevent），`service.sh` 停止/重启前、热加载重启监听前都会调一次。
+- 修 `uninstall.sh` 漏清 `/data/local/tmp/ccb-volkey.fifo`：卸载后残留一个失效 FIFO。
+- `ccb-volkey.sh` 停止流程改成「先撤 pid 文件 → 监听每秒核对身份自己退 → 兜底 TERM/-9 → `--reap` 收 getevent」，`service.sh` 起新实例前也会先等旧实例退完，避免短暂出现两个监听。
+- 修 `customize.sh` 遗漏 `ccb-volkey.sh` 执行位：安装后该文件是 0644，与其他脚本不一致（不影响运行，只是权限不齐）。
+- 测试入口合并成单一脚本 `ccb-test.sh`（旧的 quick/check/fulltest 三份已删除）：`quick` 约 11 秒 30 项，`full` 约 4 分钟 82 项；新增入站/出站规则数一致、跳转在首位、pid 与 cmdline 一致、只统计本模块自己的 `getevent`（按 fd 指向 FIFO 判定，不被别的模块污染）、FIFO 残留、状态新鲜度、日志上限、数值兜底；`full` 带 trap，中途失败也一定复原配置。
+- 测试不再留副作用：`full` 开跑前把 `ccb-dyn` / `ccb-dyn.cur` / `ccb-extra` / `ccb-candidates.tsv` / `ccb-newpkgs.tsv` / `ccb-pkgmap.prev` 备份到 `/data/local/tmp/ccb-test-bak`，每个用例结束与最终复原都原样还原。之前 C6 把 `DYNAMIC_MAX` 压到 10 裁动态表，被裁掉的粘性缓存条目不会自己回来，跑一次测试就永久少几条规则。
+
+## v1.3.2（2026-11-30）
+
+- 音量+入口改双击手势：面具前台 **2 秒内连按两次** 音量+ 才跳仓库页，单按只当普通调音量（修在面具里调音量就误弹浏览器的体验问题）。
+- 修 `ccb-volkey.sh` 读配置截断：`VOLKEY_REPO_URL` 自带 `=`，原来用 `cut -d= -f2` 把地址截成 `https://github.com/dioedh?tab`，现在整条取回。
+- 修监听空转：原来把多台输入设备一起交给 `getevent`，只要有一个打不开就立刻退出，循环变成每秒几百次的紧循环（占 CPU、还会被杂散按键事件抓乱）。改为先探测挑一个能阻塞读的设备再常驻，流断时退避 1 秒重挑。
+- 补单实例兜底：启动先写 pid，再按 cmdline 清掉同路径旧实例，避免 pid 被覆盖后越起越多。
+- `action.sh` 的音量+入口段增加「开关: 开/关」「地址: …」两行，关闭时给开启方法。
+- 快速回归新增「单按不跳」「连按两次跳一次」「跳转 URL 未截断」断言，共 16 项。
+
+## v1.3.1（2026-11-29）
+
+- 新增音量+入口（宣传用）：新增 `ccb-volkey.sh`，面具 App 在前台时按一次音量+ 直接用浏览器打开 `VOLKEY_REPO_URL`（默认作者仓库列表）；不在面具里不动作，不拦截正常音量键。
+- `config.conf` 新增第 11 节：`VOLKEY_REPO_ENABLE`（默认 1，写 0 关闭并退出监听）、`VOLKEY_REPO_URL`。
+- `service.sh` 负责按开关启停监听（单实例、`kill_strays` 收孤儿），`action.sh` 增加该入口的运行状态，`uninstall.sh` 清 pid 文件。
+- 版本号按你的要求直接用 v1.3.1（versionCode 26）。
+
+## v1.2.17（2026-11-29）
+
+- 修 `ccb-guard.sh` 规则数核对恒为 0：v1.2.4 起出站默认改成 `REJECT`，核对却还在 `grep -c ' -j DROP'`，于是每两次检查（约 10 分钟）就误判「出站规则不足(0/N)」并重建一次。改为统计 `DROP|REJECT`，重建日志里的同款计数同步修正。
+
+
+- 面具「操作」面板标题从模块 id 改成读 `module.prop` 的 `name`，显示为「ColorOS 远程风控机制研究」；改名后标题自动跟着走，不用再单独维护。
+- 无功能改动：规则、链、配置项与 v1.2.16 完全一致。
+
 ## v1.2.16（2026-11-29）
 
 - 模块改名：`module.prop` 的 `name` 改为「ColorOS 远程风控机制研究」，`description` 同样改成研究向表述；安装提示同步。
