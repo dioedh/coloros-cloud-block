@@ -1,5 +1,37 @@
 # 更新记录
 
+## v1.4.5（2026-12-01）
+
+- 修 WebUI 读不到数据：部分 WebUI 宿主（如 a13e300 的 KernelSU WebUI 装在 Magisk 上）能调 `exec`/`spawn`，但结果不回传、命令写文件的副作用也不落盘，页面只能读到空结果。
+- 状态改为**快照文件**通路：`service.sh` 启动一条 root 常驻循环，每 5 秒执行一次 `webroot/state.sh`，结果原子写入 `webroot/ccb-live.txt`（先写 `.tmp` 再 `mv`）。页面只用 `fetch` 读这个文件，不调 `exec`、不等回调，与宿主实现无关。
+- 页面首次载入即直接读快照，之后每 5 秒自动刷新；读不到快照时才退回原有的 `exec` 通路。
+- 快照循环带 pid 文件与 cmdline 校验，重复启动不会起第二条；热加载（单次模式）也会把它补起来。
+- 移除临时诊断代码：页面内的图钉标记与写 `/data/local/tmp/ccb-diag.txt` 的自检已删除。
+- 页面版本标记更新为 `ui3`。
+
+## v1.4.4（2026-12-01）
+
+- 新增 KSU / APatch WebUI 入口 `webroot/index.html`：在 KernelSU、APatch 的 WebUI 里直接打开模块页面，可看实时状态并执行动作。Magisk 没有 WebUI，走原来的「操作」按钮不变。
+- 页面显示：版本、出站/入站规则数、v6 出站、uid 断网规则、动态表条数、最近刷新时间，以及刷新循环 / 上传侦察 / 守护 / 音量键跳转四个开关的运行状态。
+- 页面动作：刷新状态、重建规则（跑一次 `service.sh`）、切换音量键跳转开关（`promo on|off`）、查看最近 15 行日志。
+- 实现方式：`webroot/state.sh`、`webroot/act.sh` 两个脚本独立放在模块目录里，页面只通过 `ksu.exec` 执行一条短命令 `sh /data/adb/modules/coloros-cloud-block/webroot/state.sh`。不用 base64、不走管道，绕开宿主对命令长度与特殊字符的限制；返回格式兼容字符串 / `{stdout}` / `{output}` / 纯回调四种宿主实现，宿主无响应时 8 秒内报错，不会一直转圈。
+- 没有 `ksu.exec` 接口时（普通浏览器打开、Magisk 环境）页面给出明确提示，不会静默失败。
+
+## v1.4.3（2026-12-01）
+
+- 音量键跳转改为与 GitHub 加速模块一致的实现：删掉常驻的 `ccb-volkey.sh`（原来 setsid 一个 `getevent` 常驻读 `/dev/input`，还要靠双按 2 秒判手势），改成点面具「操作」按钮时用 `action.sh` 按需读一次按键——音量+ 打开作者仓库列表，音量- 只打印链接不跳转。平时音量键完全不经过模块。
+- 新增 `key_wait()` 与四个返回码：0=音量+、1=音量-、2=开关关、3=自动化跳过、4=getevent 不可用/没识别。`ST_KEYS=0` 时点「操作」不等键，直接打开模块主页。
+- 新增跳转总开关：`sh action.sh promo off|on`，状态存 `/data/adb/ccb-promo`；另有 `sh action.sh repo` 直接开主页、`sh action.sh rel` 单独等键。
+- 自动化安全：带 `CCB_NO_KEY=1` 或 stdin 非终端（adb / 热加载 / 测试脚本）直接跳过等键，不会把自动化调用卡在 `getevent` 上。
+- 按键不再按 `/dev/input/eventN` 写死节点匹配，改成按 `KEY_VOLUMEUP/DOWN` 事件名匹配（同一台机的音量键会在不同节点之间飘）。
+- 升级兼容：`service.sh` 启动时按 `/proc/*/cmdline` 把旧版还活着的 `ccb-volkey.sh` 连同它的 `getevent` 收掉，并清 pid 与 FIFO，不会留僵尸进程。
+- `customize.sh` 的 chmod 清单、包内文件表、README 目录与章节同步去掉 `ccb-volkey.sh`。
+
+## v1.4.2（2026-12-01）
+
+- 重装保留原配置：`customize.sh` 检测旧模块目录的 `/data/adb/modules/coloros-cloud-block/config.conf`，存在且非空就以它为底稿替换包内默认，并把包内新增的 `KEY=` 行补到末尾；只有全新安装或旧配置为空时才落默认值。此前每次刷入都用包内默认覆盖，自己改过的静态表、动态域名、开关全部丢失。
+- 安装提示区分两条路径：保留成功打「已保留原有 config.conf，并补入本版新增配置项」，未找到旧配置打「未发现旧配置，使用包内默认 config.conf」，装完即可判断走的是哪条。
+
 ## v1.4.1（2026-12-01）
 
 - 收口发布：把此前未单独发版的 v1.3.5、v1.3.6 两次修复合并到本版。`ccb-guard.sh` 的规则数比对留 20% 容差（原来每轮恒判规则缺失、无条件重建）；`service.sh` 的 `kill_dupes()` 加 `is_refresh_loop()` 身份闸门（pid>1、cmdline 含 `service.sh` 与 `while`），并硬性排除 `pid<=1`，杜绝把 init 名下进程当重复循环误杀。
