@@ -244,7 +244,7 @@ collect_ips() {
       mv "$DYN_N" "$DYN" 2>/dev/null
       # 动态表上限（DYNAMIC_MAX）：本轮解析到的地址优先保留，剩下的按时间新→旧补，
       # 超出上限就丢掉最旧的，避免粘性缓存把规则数越堆越多、波及到共用的边缘节点
-      max_=${DYNAMIC_MAX:-40}
+      max_=${DYNAMIC_MAX:-24}
       case "$max_" in ''|*[!0-9]*) max_=40 ;; esac
       dlines=$(wc -l < "$DYN" 2>/dev/null); dlines=${dlines:-0}
       if [ "$dlines" -gt "$max_" ] 2>/dev/null; then
