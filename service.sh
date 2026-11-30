@@ -543,7 +543,7 @@ else
   rm -f "$GPID"
 fi
 
-# ---- 音量+跳作者仓库（v1.3.2）----
+# ---- 音量+跳作者仓库（v1.3.1）----
 volkey_alive() {
   p=$(cat "$VPID" 2>/dev/null)
   [ -n "$p" ] || return 1
@@ -560,20 +560,33 @@ if [ "${VOLKEY_REPO_ENABLE:-1}" = 1 ]; then
       old=$(cat "$VPID" 2>/dev/null)
       [ -n "$old" ] && kill -9 "$old" 2>/dev/null
       kill_strays ccb-volkey.sh ""
+      # -9 强杀会留下还在读设备的 getevent，起新的之前先收尸
+      sh "$MODDIR/ccb-volkey.sh" --reap >/dev/null 2>&1
+      # 旧实例可能还在收尾（它每秒核对 pid 文件，最迟几秒自己退），等它走完再起新的，
+      # 否则会出现「两个监听」的短暂重叠
+      i=0
+      while [ "$i" -lt 3 ]; do
+        ps -A -o ARGS 2>/dev/null | grep -q '[c]cb-volkey[.]sh' || break
+        sleep 1; i=$((i+1))
+      done
       setsid sh "$MODDIR/ccb-volkey.sh" >/dev/null 2>&1 &
       sleep 1
-      log "音量键监听已启动 pid=$(cat "$VPID")（面具前台连按两次音量+ 打开作者仓库）"
+      log "音量键监听已启动 pid=$(cat "$VPID")（面具前台按音量+ 打开作者仓库）"
     fi
   fi
 else
-  # 先 TERM 让它自己收拾（脚本里有 trap 会杀掉读设备的子进程、删 FIFO），再 -9 兜底
-  if volkey_alive; then
-    p=$(cat "$VPID" 2>/dev/null)
+  # 停止顺序：先撤 pid 文件（监听每秒核对身份，发现不是自己就自己退，不依赖 trap 能不能跑），
+  # 等它退；再 TERM、再 -9 兜底，最后 --reap 收掉万一被 -9 抢先时留下的 getevent
+  p=$(cat "$VPID" 2>/dev/null)
+  if [ -n "$p" ]; then
+    rm -f "$VPID"
+    sleep 3
     kill "$p" 2>/dev/null
     sleep 1
     kill -9 "$p" 2>/dev/null
   fi
-  rm -f "$VPID" /data/local/tmp/ccb-volkey.fifo
+  sh "$MODDIR/ccb-volkey.sh" --reap >/dev/null 2>&1
+  rm -f /data/local/tmp/ccb-volkey.fifo
   log "音量键监听已关闭（VOLKEY_REPO_ENABLE=0）"
 fi
 
