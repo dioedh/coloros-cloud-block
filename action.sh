@@ -70,7 +70,7 @@ gp=$(cat /data/local/tmp/ccb-sentinel.pid 2>/dev/null)
 [ -n "$gp" ] && kill -0 "$gp" 2>/dev/null && echo "运行中 pid=$gp" || echo "未运行（GUARD_ENABLE=${GUARD_ENABLE:-1}）"
 
 vp=$(cat /data/local/tmp/ccb-volkey.pid 2>/dev/null)
-echo "=== 音量+入口（v1.3.2） ==="
+echo "=== 音量+入口（v1.3.3） ==="
 if [ "${VOLKEY_REPO_ENABLE:-1}" = 1 ]; then
   echo "开关: 开（VOLKEY_REPO_ENABLE=1）"
   [ -n "$vp" ] && kill -0 "$vp" 2>/dev/null && echo "监听: 运行中 pid=$vp" || echo "监听: 未运行"
