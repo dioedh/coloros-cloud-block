@@ -245,10 +245,10 @@ collect_ips() {
       # 动态表上限（DYNAMIC_MAX）：本轮解析到的地址优先保留，剩下的按时间新→旧补，
       # 超出上限就丢掉最旧的，避免粘性缓存把规则数越堆越多、波及到共用的边缘节点
       max_=${DYNAMIC_MAX:-24}
-      case "$max_" in ''|*[!0-9]*) max_=40 ;; esac
+      case "$max_" in ''|*[!0-9]*) max_=24 ;; esac
       dlines=$(wc -l < "$DYN" 2>/dev/null); dlines=${dlines:-0}
       if [ "$dlines" -gt "$max_" ] 2>/dev/null; then
-        awk -v now="$now" '{ if ($2 == now) print 0, $0; else print 1, $0 }' "$DYN"           | sort -k1,1n -k3,3nr | head -n "$max_" | cut -d' ' -f2- > "$DYN.k" 2>/dev/null
+        awk -v now="$now" '{ if ($2 == now) print 0, $0; else print 1, $0 }' "$DYN" | sort -k1,1n -k3,3nr | head -n "$max_" | cut -d' ' -f2- > "$DYN.k" 2>/dev/null
         [ -s "$DYN.k" ] && mv "$DYN.k" "$DYN"
         awk 'NR == FNR { keep[$1] = 1; next } ($1 in keep)' "$DYN" "$DYN_CUR" > "$DYN_CUR.t" 2>/dev/null
         [ -s "$DYN_CUR.t" ] && mv "$DYN_CUR.t" "$DYN_CUR"
@@ -407,7 +407,25 @@ loop_alive() {
   return 0
 }
 
+# 判断 pid 是否真的是「本模块的刷新循环 shell」，三道闸任一不满足就绝不碰：
+#   1) pid 必须 > 1（init 及其名下进程永远不是我们的循环，杀它们等于杀全机）
+#   2) /proc/pid/cmdline 必须含 service.sh
+#   3) cmdline 必须含 while（那是 start_loop 的 -c 命令串；一次性执行的 service.sh 没有它）
+is_refresh_loop() {
+  q="$1"
+  case "$q" in ''|*[!0-9]*) return 1 ;; esac
+  [ "$q" -gt 1 ] || return 1
+  [ "$q" = "$$" ] && return 1
+  kill -0 "$q" 2>/dev/null || return 1
+  cl=$(tr '\0' ' ' < "/proc/$q/cmdline" 2>/dev/null)
+  case "$cl" in *service.sh*) ;; *) return 1 ;; esac
+  case "$cl" in *while*) ;; *) return 1 ;; esac
+  return 0
+}
+
 # 清掉不是当前 pid 的其他刷新循环（历史上出现过两条循环并存）
+# 注意：候选取自「某个 sleep 的父 pid」，而孤儿 sleep 会被 init 收养（父 pid=1），
+#       所以每个候选都必须过 is_refresh_loop；杀子进程时也硬性排除 pid<=1。
 kill_dupes() {
   keep=$(loop_pid)
   iv=$(cfg_num "${REFRESH_INTERVAL:-3600}" 3600 30)
@@ -415,10 +433,14 @@ kill_dupes() {
   while read -r p; do
     [ -z "$p" ] && continue
     [ "$p" = "$keep" ] && continue
-    kill -0 "$p" 2>/dev/null || continue
+    if ! is_refresh_loop "$p"; then
+      log "跳过非本模块循环 pid=$p"
+      continue
+    fi
     # 先 STOP 冻结循环 shell（否则杀了 sleep 它会立即再起一个），再杀子进程，最后 -9 本体
     kill -STOP "$p" 2>/dev/null
-    ps -A -o PID,PPID 2>/dev/null | awk -v pp="$p" '$2 == pp {print $1}' | while read -r c; do
+    ps -A -o PID,PPID 2>/dev/null | awk -v pp="$p" '$2 == pp && $1 > 1 {print $1}' | while read -r c; do
+      [ "$c" -gt 1 ] 2>/dev/null || continue
       kill -9 "$c" 2>/dev/null
     done
     kill -9 "$p" 2>/dev/null
