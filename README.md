@@ -1,4 +1,4 @@
-# ColorOS 远程风控机制研究（coloros-cloud-block v1.3.4）
+# ColorOS 远程风控机制研究（coloros-cloud-block v1.4.1）
 
 > **免责声明 & 研究说明**：本项目仅用于技术学习、安全研究与技术原理验证，仅供学术交流参考。全部代码与文档不构成任何使用许可，不鼓励、不支持任何未经设备权利人授权的操作。完整条款见 [DISCLAIMER.md](DISCLAIMER.md)。
 
