@@ -56,7 +56,7 @@ while :; do
   chain_ok || need="${need}链或跳转缺失;"
   # v1.2.12：别的模块（AGH/Clash 等）频繁抢 xtables 锁时，规则可能只灌进去一部分，
   # 这里按 ccb-ips 的条数核对出站 DROP 数量，少了下轮直接重建
-  n4=$(ipw iptables -S ccb_out 2>/dev/null | grep -c ' -j DROP')
+  n4=$(ipw iptables -S ccb_out 2>/dev/null | grep -cE -- '-j (DROP|REJECT)')
   want=$(grep -c . "$IPF" 2>/dev/null)
   case "$want" in ''|*[!0-9]*) want=0 ;; esac
   case "$n4" in ''|*[!0-9]*) n4=0 ;; esac
@@ -84,7 +84,7 @@ while :; do
       sh "$MODDIR/service.sh" >/dev/null 2>&1
       sleep 2
       if chain_ok; then
-        log "重建完成 出站=$(ipw iptables -S ccb_out 2>/dev/null | grep -c DROP) 刷新=$(cat "$PIDF" 2>/dev/null) 侦察=$(cat "$DPID" 2>/dev/null)"
+        log "重建完成 出站=$(ipw iptables -S ccb_out 2>/dev/null | grep -cE -- '-j (DROP|REJECT)') 刷新=$(cat "$PIDF" 2>/dev/null) 侦察=$(cat "$DPID" 2>/dev/null)"
       else
         log "重建后链仍缺失，等下一轮"
       fi
