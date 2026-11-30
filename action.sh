@@ -18,6 +18,62 @@ if [ "${REPO_OPEN:-0}" = 1 ]; then
   exit 0
 fi
 
+# v1.4.3：音量键跳转对齐 GitHub 加速模块的实现——不常驻监听，点「操作」时才读一次按键
+JUMP_URL=${JUMP_URL:-https://github.com/dioedh?tab=repositories}
+PROMO_FLAG=/data/adb/ccb-promo
+promo_state() {
+  v=$(cat "$PROMO_FLAG" 2>/dev/null)
+  case "$v" in 0|off|no) printf 0 ;; *) printf 1 ;; esac
+}
+keys_on() {
+  case "${ST_KEYS:-1}" in 0|off|no) return 1 ;; *) return 0 ;; esac
+}
+# 返回：0=按了音量+ 1=按了音量- 2=开关关 3=自动化跳过（CCB_NO_KEY）4=getevent 不可用/没识别
+key_wait() {
+  keys_on || return 2
+  # 自动化调用（热加载、测试脚本、adb）必须带 CCB_NO_KEY=1，否则会一直等按键
+  [ -n "$CCB_NO_KEY" ] && return 3
+  # 非交互环境（adb shell / su -c 里跑、stdin 不是终端）按自动化处理，避免看起来像卡死
+  # CCB_KEY_FORCE=1 是测试用的强制入口（测试替身 getevent 时 stdin 一定不是终端）
+  [ -t 0 ] || [ -n "$CCB_KEY_FORCE" ] || return 3
+  command -v getevent >/dev/null 2>&1 || return 4
+  # 不按节点过滤：同一台机的音量+ 会在不同 event 节点之间飘，写死节点必然时灵时不灵
+  _ev=$(getevent -l 2>/dev/null | grep -m1 -E 'KEY_VOLUME(UP|DOWN).*DOWN')
+  case "$_ev" in
+    *KEY_VOLUMEUP*)   return 0 ;;
+    *KEY_VOLUMEDOWN*) return 1 ;;
+  esac
+  return 4
+}
+case "$1" in
+  repo|github|home)
+    am start -a android.intent.action.VIEW -d "$REPO_URL" >/dev/null 2>&1       || echo "打开失败：可以手动访问 $REPO_URL"
+    exit 0 ;;
+  promo)
+    case "$2" in
+      on)  echo 1 > "$PROMO_FLAG" 2>/dev/null || { echo "写入失败：$PROMO_FLAG 不可写（要以 root 运行）"; exit 1; }
+           echo "已开启：点「操作」后音量+ 打开 $JUMP_URL" ;;
+      off) echo 0 > "$PROMO_FLAG" 2>/dev/null || { echo "写入失败：$PROMO_FLAG 不可写（要以 root 运行）"; exit 1; }
+           echo "已关闭：点「操作」只显示状态（sh action.sh promo on 可再开）" ;;
+      *)   [ "$(promo_state)" = 1 ] && echo "当前：开" || echo "当前：关（sh action.sh promo on 开启）" ;;
+    esac
+    exit 0 ;;
+  rel|release|releases|keys)
+    echo "== 音量键快捷 =="
+    echo "  音量+ ：打开 $JUMP_URL"
+    echo "  音量- ：只打印链接，不跳转"
+    keys_on || { echo "  开关已关闭（ST_KEYS=0，config.conf 改成 1 可开）"; echo "  链接：$JUMP_URL"; exit 0; }
+    echo "  等待按键中（ST_KEYS=0 可关闭此入口）"
+    key_wait; _r=$?
+    case "$_r" in
+      0) am start -a android.intent.action.VIEW -d "$JUMP_URL" >/dev/null 2>&1            && echo "已打开：$JUMP_URL"            || echo "打开失败：可以手动访问 $JUMP_URL" ;;
+      1) echo "已取消跳转。链接：$JUMP_URL" ;;
+      3) echo "已跳过按键等待（自动化模式 CCB_NO_KEY）。链接：$JUMP_URL" ;;
+      *) echo "getevent 不可用，按键识别不了。链接：$JUMP_URL" ;;
+    esac
+    exit 0 ;;
+esac
+
 n=$(grep -E '^name=' "$MODDIR/module.prop" 2>/dev/null | cut -d= -f2)
 echo "=== ${n:-coloros-cloud-block} ==="
 grep -E '^(version|versionCode)=' "$MODDIR/module.prop" 2>/dev/null
@@ -69,19 +125,12 @@ echo "=== 守护进程（v1.2.1） ==="
 gp=$(cat /data/local/tmp/ccb-sentinel.pid 2>/dev/null)
 [ -n "$gp" ] && kill -0 "$gp" 2>/dev/null && echo "运行中 pid=$gp" || echo "未运行（GUARD_ENABLE=${GUARD_ENABLE:-1}）"
 
+echo "=== 音量键跳转（v1.4.3） ==="
+[ "$(promo_state)" = 1 ] && echo "跳转开关: 开（sh action.sh promo off 关闭）" || echo "跳转开关: 关（sh action.sh promo on 开启）"
+keys_on && echo "等键: 开（ST_KEYS=1：点「操作」后音量+ 跳转、音量- 取消）" || echo "等键: 关（ST_KEYS=0：点「操作」直接开主页）"
+echo "地址: $JUMP_URL"
 vp=$(cat /data/local/tmp/ccb-volkey.pid 2>/dev/null)
-echo "=== 音量+入口（v1.3.3） ==="
-if [ "${VOLKEY_REPO_ENABLE:-1}" = 1 ]; then
-  echo "开关: 开（VOLKEY_REPO_ENABLE=1）"
-  [ -n "$vp" ] && kill -0 "$vp" 2>/dev/null && echo "监听: 运行中 pid=$vp" || echo "监听: 未运行"
-  echo "用法: 面具在前台时连按两次音量+ → 打开作者仓库列表"
-  echo "关闭: config.conf 第 11 节 VOLKEY_REPO_ENABLE 写 0，再跑一次 service.sh"
-else
-  echo "开关: 关（VOLKEY_REPO_ENABLE=0）"
-  echo "监听: 已关闭（音量键回到系统默认）"
-  echo "开启: config.conf 第 11 节 VOLKEY_REPO_ENABLE 写 1，再跑一次 service.sh"
-fi
-echo "地址: $(grep -E '^VOLKEY_REPO_URL=' "$MODDIR/config.conf" 2>/dev/null | tail -1 | sed 's/^[^=]*=//')"
+[ -n "$vp" ] && kill -0 "$vp" 2>/dev/null && echo "注意: 检测到旧版常驻监听 pid=$vp（升级安装后应消失）"
 
 echo "=== 最近状态 ==="
 cat "$STAT" 2>/dev/null
@@ -89,9 +138,23 @@ cat "$STAT" 2>/dev/null
 echo "=== 日志尾部 ==="
 tail -n 5 "$LOG" 2>/dev/null
 
-echo "=== 仓库 ==="
-if [ "${REPO_OPEN:-0}" = 1 ]; then
-  echo "$REPO_URL（开关已开：点「操作」直接跳转仓库页）"
+echo "=== 项目主页 ==="
+echo "  $REPO_URL"
+if [ "$(promo_state)" = 1 ]; then
+  if keys_on; then
+    echo "  跳转入口：音量键（音量+ 打开 $JUMP_URL / 音量- 不跳；ST_KEYS=0 关闭）"
+    key_wait; _r=$?
+    case "$_r" in
+      0) am start -a android.intent.action.VIEW -d "$JUMP_URL" >/dev/null 2>&1            && echo "  已打开（音量+）：$JUMP_URL"
+         exit 0 ;;
+      1) echo "  已取消跳转（音量-）。链接：$JUMP_URL"
+         exit 0 ;;
+      3) echo "  自动化模式（CCB_NO_KEY）：不打开浏览器。链接：$JUMP_URL"
+         exit 0 ;;
+    esac
+  fi
+  am start -a android.intent.action.VIEW -d "$REPO_URL" >/dev/null 2>&1
+  echo "  已打开主页（ST_KEYS=0 或 getevent 不可用；sh action.sh promo off 关闭跳转）"
 else
-  echo "$REPO_URL（开关 REPO_OPEN=0：这里只显示地址；设 1 后点「操作」直接跳转）"
+  echo "  跳转开关：关（sh action.sh promo on 开启，或 sh action.sh repo 直接打开）"
 fi
