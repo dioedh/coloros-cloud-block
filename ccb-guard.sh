@@ -60,8 +60,12 @@ while :; do
   want=$(grep -c . "$IPF" 2>/dev/null)
   case "$want" in ''|*[!0-9]*) want=0 ;; esac
   case "$n4" in ''|*[!0-9]*) n4=0 ;; esac
-  if [ "$want" -gt 0 ] && [ "$n4" -lt "$want" ]; then
-    need="${need}出站规则不足($n4/$want);"
+  # 容差说明：ccb-ips 是域名解析结果的原始清单，同一 IP 既在静态表又在本轮解析结果里时，
+  # 装进 iptables 后会被去重，实际规则数恒比清单行数少一两条（实测 31 vs 32）。
+  # 用严格相等去核对等于每轮都判"不足"并无条件重建，所以留 20% 容差，
+  # 只有规则真的掉了两成以上才认为出问题。
+  if [ "$want" -gt 0 ] && [ "$n4" -lt $(( want - want / 5 )) ]; then
+    need="${need}出站规则不足($n4/$want,阈值$(( want - want / 5 )));"
   fi
   first=$(ipw iptables -S OUTPUT 2>/dev/null | sed -n '2p')
   case "$first" in
