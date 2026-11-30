@@ -1,4 +1,4 @@
-# ColorOS 远程风控机制研究（coloros-cloud-block v1.3.2）
+# ColorOS 远程风控机制研究（coloros-cloud-block v1.3.3）
 
 > **免责声明 & 研究说明**：本项目仅用于技术学习、安全研究与技术原理验证，仅供学术交流参考。全部代码与文档不构成任何使用许可，不鼓励、不支持任何未经设备权利人授权的操作。完整条款见 [DISCLAIMER.md](DISCLAIMER.md)。
 
@@ -30,7 +30,7 @@ config.conf      配置（9 节：静态 IP 表、动态域名表、刷新间隔
 service.sh       启动：建链、灌规则、起自动刷新
 detect.sh        侦察：采样连接表，记录新上传目标（达标自动晋升）
 ccb-guard.sh     守护：进程/链异常时自动重建（v1.2.1 新增）
-ccb-volkey.sh    音量+入口：面具在前台时连按两次音量+打开作者仓库列表（v1.3.2 新增）
+ccb-volkey.sh    音量+入口：面具在前台时连按两次音量+打开作者仓库列表（v1.3.3 新增）
 ccb-promote.sh   把确认过的候选 IP 写入追加名单并立即生效
 uninstall.sh     卸载：摘链、删链、停刷新、清残留
 action.sh        模块操作按钮：显示状态与命中计数
@@ -101,7 +101,7 @@ META-INF/…       安装入口
 
 它回答的是「有没有名单外的应用在往外传」，仍然答不了「传的是哪个域名」。
 
-## 音量+入口（v1.3.2）
+## 音量+入口（v1.3.3）
 
 宣传用的一个入口，不碰系统按键行为：
 
@@ -110,6 +110,8 @@ META-INF/…       安装入口
 - 配置值按整条读回（`VOLKEY_REPO_URL` 里带 `=` 不会被截断）。
 - 关闭方式：`config.conf` 第 11 节把 `VOLKEY_REPO_ENABLE` 写 0，跑一次 `service.sh`，监听进程退出、pid 文件清理，音量键回到系统默认。
 - 监听进程先探测出真正能读的音量键设备再常驻 `getevent`（不再把多台设备一起塞给 getevent 导致空转），单实例，pid 记在 `/data/local/tmp/ccb-volkey.pid`，`action.sh` 里有开关状态行。
+- 收尾会连带杀掉 `timeout` 的子进程 `getevent`（v1.3.3 修）：只杀 `timeout` 会留下一个孤儿继续读 `/dev/input`，要等下次按键写已关闭的管道才退出。根因是读循环整块阻塞时 mksh 不执行 trap，`kill` 只能靠 `-9`；现在读循环改成每秒醒一次的 `read -t`，并且每秒核对 pid 文件、不匹配就自己退，另加 `--reap` 兜底扫掉仍持有 FIFO 的 `getevent`。
+- 卸载时 `uninstall.sh` 会一并清掉 `/data/local/tmp/ccb-volkey.pid` 与 `/data/local/tmp/ccb-volkey.fifo`（v1.3.3 补齐 FIFO）。
 - 原有的「点操作按钮跳转」开关 `REPO_OPEN` 仍然独立工作，两者互不影响。
 
 ## 发版流程（维护者）
@@ -121,7 +123,7 @@ META-INF/…       安装入口
 3. 把本地 zip 交给使用者确认；确认后再把文件推到仓库，仓库的 CI 会按 `module.prop` 的 version 自动发 Release。
 4. 仓库 CI 只能重建包，跑不了设备自检；所以「先本地自检通过、再推仓库」这一步只能由维护者保证。
 
-配套脚本：`ccb-hotload.ps1`（只热加载 + 轻量体检）、`ccb-hotload.ps1 -FullTest`（热加载 + 全量自检）、`ccb-check.sh`（设备端体检）、`ccb-fulltest.sh`（设备端全量断言，含守护与 v6 专项）。
+配套脚本：`ccb-hotload.ps1`（只热加载 + 轻量体检）、`ccb-hotload.ps1 -Mode full`（热加载 + 全量自检）、`ccb-test.sh quick`（设备端体检，约 11 秒）、`ccb-test.sh full`（设备端全量断言，约 4 分钟，含守护与 v6 专项）。全量跑之前会把动态表、追加名单、候选表、新包表备份到 `/data/local/tmp/ccb-test-bak`，跑完原样还原，测试不在设备上留副作用。
 
 ## 已知局限
 
