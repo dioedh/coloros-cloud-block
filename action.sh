@@ -18,7 +18,8 @@ if [ "${REPO_OPEN:-0}" = 1 ]; then
   exit 0
 fi
 
-echo "=== coloros-cloud-block ==="
+n=$(grep -E '^name=' "$MODDIR/module.prop" 2>/dev/null | cut -d= -f2)
+echo "=== ${n:-coloros-cloud-block} ==="
 grep -E '^(version|versionCode)=' "$MODDIR/module.prop" 2>/dev/null
 
 echo "=== 链状态 ==="
@@ -67,6 +68,20 @@ p=$(cat "$PIDF" 2>/dev/null)
 echo "=== 守护进程（v1.2.1） ==="
 gp=$(cat /data/local/tmp/ccb-sentinel.pid 2>/dev/null)
 [ -n "$gp" ] && kill -0 "$gp" 2>/dev/null && echo "运行中 pid=$gp" || echo "未运行（GUARD_ENABLE=${GUARD_ENABLE:-1}）"
+
+vp=$(cat /data/local/tmp/ccb-volkey.pid 2>/dev/null)
+echo "=== 音量+入口（v1.3.2） ==="
+if [ "${VOLKEY_REPO_ENABLE:-1}" = 1 ]; then
+  echo "开关: 开（VOLKEY_REPO_ENABLE=1）"
+  [ -n "$vp" ] && kill -0 "$vp" 2>/dev/null && echo "监听: 运行中 pid=$vp" || echo "监听: 未运行"
+  echo "用法: 面具在前台时连按两次音量+ → 打开作者仓库列表"
+  echo "关闭: config.conf 第 11 节 VOLKEY_REPO_ENABLE 写 0，再跑一次 service.sh"
+else
+  echo "开关: 关（VOLKEY_REPO_ENABLE=0）"
+  echo "监听: 已关闭（音量键回到系统默认）"
+  echo "开启: config.conf 第 11 节 VOLKEY_REPO_ENABLE 写 1，再跑一次 service.sh"
+fi
+echo "地址: $(grep -E '^VOLKEY_REPO_URL=' "$MODDIR/config.conf" 2>/dev/null | tail -1 | sed 's/^[^=]*=//')"
 
 echo "=== 最近状态 ==="
 cat "$STAT" 2>/dev/null
