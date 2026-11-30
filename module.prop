@@ -1,6 +1,6 @@
 id=coloros-cloud-block
 name=ColorOS 远程风控机制研究
-version=v1.4.1
-versionCode=32
+version=v1.4.5
+versionCode=36
 author=Delete&
 description=用于研究 ColorOS/OPPO 远程管控与统计回传链路的可达性：静态/动态地址 + 按 uid 的 iptables 实验规则，可选新目标观察；自建链、不碰 /system/etc/hosts、不改系统分区，卸载即恢复。配置见 config.conf。
