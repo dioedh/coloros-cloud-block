@@ -36,7 +36,7 @@
 <body>
 <div class="card">
   <h1>ColorOS 远程风控</h1>
-  <div class="ver" id="ver">连接中 · ui3</div>
+  <div class="ver" id="ver">连接中 · ui4</div>
 
   <div class="grid">
     <div class="item"><span>出站规则</span><b id="out">—</b></div>
@@ -61,6 +61,8 @@
   </div>
 
   <pre id="box"></pre>
+  <div id="copyRow" style="display:none;margin-top:8px"><button class="primary" id="btnCopy">复制命令</button></div>
+  <div id="hint" style="margin-top:10px;font-size:12px;line-height:1.6;opacity:.62">部分 WebUI 宿主（如 a13e300 的 KSU WebUI 装在 Magisk 上）能调 ksu.exec，但命令结果不回传、执行也不落地。遇到这种情况，动作按钮会给出可执行命令，复制后到面具「操作」面板或 root 终端执行即可。</div>
   <div class="msg" id="msg"></div>
 </div>
 
@@ -178,6 +180,27 @@ async function waitKsu(ms) {
 // app 本身就是用 shouldInterceptRequest 从 webroot 读文件供页面的，fetch 走同一条路，
 // 完全不依赖回调。每次先 rm 掉旧文件，读不到就说明命令根本没执行。
 const LIVE = 'ccb-live.txt';
+// v1.5.3：动作结果单独放一个文件。原来借用 LIVE 是致命的——LIVE 是状态快照本体，
+// 借用会先 rm 掉它（页面空窗），而且快照循环 5 秒后重建的快照会被当成动作输出，
+// 于是三个动作按钮全部变成「假成功」。两个用途从此彻底分开。
+const ACTOUT = 'ccb-act.out';
+
+// 通用读取：缓存击穿 + 重试。所有 webroot 文件读取都走这里，不再各写一份循环。
+async function readAt(url, tries, gap) {
+  const n = tries || 6;
+  const ms = gap || 160;
+  for (var i = 0; i < n; i++) {
+    try {
+      const r = await fetch(url + '?t=' + Date.now() + '_' + i, { cache: 'no-store' });
+      if (r && r.ok) {
+        const t = await r.text();
+        if (t && t.trim()) return t;
+      }
+    } catch (e) {}
+    await new Promise(function (s) { setTimeout(s, ms); });
+  }
+  return '';
+}
 
 function fire(cmd) {
   try {
@@ -188,34 +211,10 @@ function fire(cmd) {
   } catch (e) {}
 }
 
-async function readLive() {
-  for (var i = 0; i < 16; i++) {
-    try {
-      const r = await fetch(LIVE + '?t=' + Date.now() + '_' + i, { cache: 'no-store' });
-      if (r && r.ok) {
-        const t = await r.text();
-        if (t && t.trim()) return t;
-      }
-    } catch (e) {}
-    await new Promise(function (s) { setTimeout(s, 200); });
-  }
-  return '';
-}
-
 // 首选通路：模块的 root 常驻循环每 5 秒把 state.sh 的输出写进 LIVE，
 // 页面只负责把这个文件读回来——不调 exec、不等回调、不依赖任何 JS bridge。
 async function readSnap() {
-  for (var i = 0; i < 4; i++) {
-    try {
-      const r = await fetch(LIVE + '?t=' + Date.now() + '_' + i, { cache: 'no-store' });
-      if (r && r.ok) {
-        const t = await r.text();
-        if (t && t.trim()) return t;
-      }
-    } catch (e) {}
-    await new Promise(function (s) { setTimeout(s, 160); });
-  }
-  return '';
+  return readAt(LIVE, 4, 160);
 }
 
 async function run(file, env) {
@@ -225,10 +224,11 @@ async function run(file, env) {
   }
   if (!window.ksu) throw new Error('NO_KSU');
   const base = (env ? env + ' ' : '') + SH + ' ' + WEB + '/' + file;
-  const full = WEB + '/' + LIVE;
-  // 先删旧结果，再生成新结果，避免读到上一次的内容
+  // v1.5.3：结果写 ACTOUT，绝不碰 LIVE（状态快照）。宿主不执行时这里读不到内容，
+  // 会按设计抛错，由调用方弹出等价命令 + 复制按钮，而不是拿快照冒充动作结果。
+  const full = WEB + '/' + ACTOUT;
   fire('rm -f ' + full + '; ' + base + ' > ' + full + ' 2>&1');
-  const out = await readLive();
+  const out = await readAt(full, 12, 160);
   if (out.trim() !== '') return out;
 
   // 兜底：直接问宿主要 stdout
@@ -237,7 +237,7 @@ async function run(file, env) {
     const r = await rawCall(mode, base);
     if ((r.stdout || '').trim() !== '') return r.stdout;
   }
-  throw new Error('拿不到结果：快照、文件回传、宿主回调三条路都为空');
+  throw new Error('拿不到结果：这个宿主不会执行命令，也不会回传输出');
 }
 
 // 最简命令探针：连 echo 都拿不到，说明是宿主接口或权限问题，不是脚本问题
@@ -288,6 +288,43 @@ function showBox(text) {
   b.className = 'show';
 }
 
+// 宿主拿不回执行结果时，把等价命令原样交给用户，保证动作仍有落地路径
+let lastCmd = '';
+const NL = String.fromCharCode(10);
+function cmdFor(file, env) {
+  return (env ? env + ' ' : '') + SH + ' ' + WEB + '/' + file;
+}
+function copyText(t) {
+  try {
+    if (navigator.clipboard && navigator.clipboard.writeText) {
+      navigator.clipboard.writeText(t);
+      return true;
+    }
+  } catch (e) {}
+  try {
+    const ta = document.createElement('textarea');
+    ta.value = t;
+    ta.style.position = 'fixed';
+    ta.style.top = '-100px';
+    document.body.appendChild(ta);
+    ta.select();
+    const ok = document.execCommand('copy');
+    document.body.removeChild(ta);
+    return ok;
+  } catch (e) { return false; }
+}
+function showCmd(cmd, why) {
+  lastCmd = cmd;
+  showBox((why ? why + NL + NL : '') + '可执行命令（复制后在面具「操作」面板或 root 终端执行）：' + NL + cmd);
+  document.getElementById('copyRow').style.display = '';
+  document.getElementById('btnCopy').textContent = '复制命令';
+}
+document.getElementById('btnCopy').addEventListener('click', function () {
+  const b = this;
+  b.textContent = copyText(lastCmd) ? '已复制' : '复制失败，请长按选中';
+  setTimeout(function () { b.textContent = '复制命令'; }, 1600);
+});
+
 let autoTimer = null;
 function startAuto() {
   if (autoTimer) return;
@@ -304,7 +341,7 @@ async function refresh() {
     const text = await run('state.sh', '');
     const o = kv(text);
     if (!o.VER) { showBox(text); throw new Error('有返回但解析不到字段（缺 VER）'); }
-    document.getElementById('ver').textContent = (o.VER || '?') + ' · versionCode ' + (o.CODE || '?') + ' · ui3';
+    document.getElementById('ver').textContent = (o.VER || '?') + ' · versionCode ' + (o.CODE || '?') + ' · ui4';
     setT('out', (o.OUT || '0') + ' 条', Number(o.OUT) > 0);
     setT('in', (o.IN || '0') + ' 条', Number(o.IN) > 0);
     setT('v6', (o.V6 || '0') + ' 条', Number(o.V6) > 0);
@@ -318,7 +355,7 @@ async function refresh() {
     setT('promo', promoOn ? '开' : '关', promoOn);
     startAuto();
   } catch (e) {
-    document.getElementById('ver').textContent = '读取失败 · ui2';
+    document.getElementById('ver').textContent = '读取失败 · ui4';
     showErr(e);
     const m = String(e && e.message ? e.message : e);
     showBox('诊断：' + (/无响应/.test(m) ? '宿主无响应，跳过探针' : await probe()));
@@ -331,7 +368,7 @@ document.getElementById('btnRefresh').addEventListener('click', refresh);
 document.getElementById('btnRebuild').addEventListener('click', async function () {
   const b = this; b.disabled = true; b.textContent = '重建中…'; hideMsg();
   try { showBox(await run('act.sh', 'CCB_ACT=rebuild')); await refresh(); }
-  catch (e) { showErr(e); }
+  catch (e) { showCmd(cmdFor('act.sh', 'CCB_ACT=rebuild'), '这个宿主没能确认执行结果（规则可能没变）。原因：' + (e && e.message ? e.message : e)); }
   finally { b.disabled = false; b.textContent = '重建规则'; }
 });
 
@@ -340,14 +377,14 @@ document.getElementById('btnPromo').addEventListener('click', async function () 
   const next = promoOn ? 'off' : 'on';
   b.textContent = next === 'on' ? '开启中…' : '关闭中…'; hideMsg();
   try { showBox(await run('act.sh', 'CCB_ACT=promo CCB_ARG=' + next)); await refresh(); }
-  catch (e) { showErr(e); }
+  catch (e) { showCmd(cmdFor('act.sh', 'CCB_ACT=promo CCB_ARG=' + next), '这个宿主没能确认执行结果（开关可能没变）。原因：' + (e && e.message ? e.message : e)); }
   finally { b.disabled = false; b.textContent = '跳转开关'; }
 });
 
 document.getElementById('btnLog').addEventListener('click', async function () {
   const b = this; b.disabled = true; b.textContent = '读取中…'; hideMsg();
   try { showBox(await run('act.sh', 'CCB_ACT=log')); }
-  catch (e) { showErr(e); }
+  catch (e) { showCmd(cmdFor('act.sh', 'CCB_ACT=log'), '这个宿主没能确认执行结果。原因：' + (e && e.message ? e.message : e)); }
   finally { b.disabled = false; b.textContent = '最近日志'; }
 });
 

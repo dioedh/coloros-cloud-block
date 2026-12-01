@@ -1,4 +1,5 @@
 #!/system/bin/sh
+umask 022
 # v1.2.12：xtables 锁被别的模块（如 AGH）占住时，单次 -w 5 等不到就重试一次
 ipw() { c=$1; shift; "$c" -w 5 "$@" 2>/dev/null; rc=$?; if [ "$rc" = 4 ]; then sleep 1; "$c" -w 5 "$@" 2>/dev/null; rc=$?; fi; return $rc; }
 # jump_unique: 跳转只留一条（锁忙 rc=4 时不动，避免重复堆积）
@@ -9,9 +10,38 @@ jump_unique() {
     n=$((n + 1))
   done
   "$cmd" -w 5 -C "$src" -j "$dst" 2>/dev/null; rc=$?
+  if [ "$rc" = 0 ] && [ "$pos" = ADG ]; then
+    # v1.5.1：已存在但可能还赖在旧的首位，位置不对就删掉重插（-S 行号 = 规则序号 + 1）
+    ln=$("$cmd" -w 5 -S "$src" 2>/dev/null | grep -n -xF -- "-A $src -j ADGUARD_OUT" | head -1 | cut -d: -f1)
+    case "$ln" in ''|*[!0-9]*) ln=0 ;; esac
+    if [ "$ln" -gt 0 ]; then
+      cur=$("$cmd" -w 5 -S "$src" 2>/dev/null | grep -n -xF -- "-A $src -j $dst" | head -1 | cut -d: -f1)
+      case "$cur" in ''|*[!0-9]*) cur=0 ;; esac
+      [ "$cur" = "$((ln + 1))" ] && return 0
+      "$cmd" -w 5 -D "$src" -j "$dst" 2>/dev/null || return 1
+      rc=1
+    else
+      return 0
+    fi
+  fi
   [ "$rc" = 0 ] && return 0
   [ "$rc" = 4 ] && return 4
-  case "$pos" in I) "$cmd" -w 5 -I "$src" 1 -j "$dst" 2>/dev/null ;; *) "$cmd" -w 5 -A "$src" -j "$dst" 2>/dev/null ;; esac
+  case "$pos" in
+    I) "$cmd" -w 5 -I "$src" 1 -j "$dst" 2>/dev/null ;;
+    ADG)
+      # v1.5.1：给 AdGuard / 加速类模块让路，不抢规则位——插到 ADGUARD_OUT 跳转之后；
+      # 没有该链（或查不到）就追加到链尾，宁可排后面也不占别人的位。
+      # 注意 -S 第一行是 -P 策略行，所以 grep -n 的行号正好等于 -I 需要的位置。
+      ln=$("$cmd" -w 5 -S "$src" 2>/dev/null | grep -n -xF -- "-A $src -j ADGUARD_OUT" | head -1 | cut -d: -f1)
+      case "$ln" in ''|*[!0-9]*) ln=0 ;; esac
+      if [ "$ln" -gt 0 ]; then
+        "$cmd" -w 5 -I "$src" "$ln" -j "$dst" 2>/dev/null || "$cmd" -w 5 -A "$src" -j "$dst" 2>/dev/null
+      else
+        "$cmd" -w 5 -A "$src" -j "$dst" 2>/dev/null
+      fi
+      ;;
+    *) "$cmd" -w 5 -A "$src" -j "$dst" 2>/dev/null ;;
+  esac
 }
 
 # 上传目标侦察：只采样 socket 表并计数，不新增任何 DROP

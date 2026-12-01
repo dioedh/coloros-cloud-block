@@ -67,11 +67,15 @@ while :; do
   if [ "$want" -gt 0 ] && [ "$n4" -lt $(( want - want / 5 )) ]; then
     need="${need}出站规则不足($n4/$want,阈值$(( want - want / 5 )));"
   fi
-  first=$(ipw iptables -S OUTPUT 2>/dev/null | sed -n '2p')
-  case "$first" in
-    *"-j ccb_out"*) ;;
-    *) need="${need}跳转不在首位;" ;;
-  esac
+  # v1.5.1：跳转不再抢首位（给 AdGuard/加速类模块让路），这里改为只校验 OUTPUT 里存在且唯一，
+  # 位次由 jump_unique 每轮收敛，不再要求排第一
+  jn=$(ipw iptables -S OUTPUT 2>/dev/null | grep -cxF -- "-A OUTPUT -j ccb_out")
+  case "$jn" in ''|*[!0-9]*) jn=0 ;; esac
+  [ "$jn" -ge 1 ] || need="${need}OUTPUT 跳转缺失;"
+  # 注：不校验 ccb_out 与 ADGUARD_OUT 的相对位次。
+  # AdGuard 自己会周期性把 ADGUARD_OUT 重新 -A 到链尾，任何"ccb 紧跟其后"的插入都会被下一次重排推翻。
+  # 追赶位次会造成无意义的周期性重建（每 5 分钟增删一次 iptables），因此只保证存在且唯一。
+  # ccb_out 只对特定云控 IP 做 REJECT，不做全量 ACCEPT/DROP，不会截断其他模块流量。
   if [ "${DYNAMIC_ENABLE:-1}" = 1 ] && ! alive "$PIDF" 'service\.sh'; then
     need="${need}刷新循环停止;"
   fi

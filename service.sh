@@ -1,4 +1,7 @@
 #!/system/bin/sh
+# v1.5.1：开机服务的 umask 是 000，重建出来的 ccb-live.txt / pid 会变成 666（任何应用可改），
+# 统一收紧到 022，新建文件为 644
+umask 022
 # v1.2.12：xtables 锁被别的模块（如 AGH）占住时，单次 -w 5 等不到就重试一次
 ipw() { c=$1; shift; "$c" -w 5 "$@" 2>/dev/null; rc=$?; if [ "$rc" = 4 ]; then sleep 1; "$c" -w 5 "$@" 2>/dev/null; rc=$?; fi; return $rc; }
 # jump_unique: 跳转只留一条（锁忙 rc=4 时不动，避免重复堆积）
@@ -9,9 +12,38 @@ jump_unique() {
     n=$((n + 1))
   done
   "$cmd" -w 5 -C "$src" -j "$dst" 2>/dev/null; rc=$?
+  if [ "$rc" = 0 ] && [ "$pos" = ADG ]; then
+    # v1.5.1：已存在但可能还赖在旧的首位，位置不对就删掉重插（-S 行号 = 规则序号 + 1）
+    ln=$("$cmd" -w 5 -S "$src" 2>/dev/null | grep -n -xF -- "-A $src -j ADGUARD_OUT" | head -1 | cut -d: -f1)
+    case "$ln" in ''|*[!0-9]*) ln=0 ;; esac
+    if [ "$ln" -gt 0 ]; then
+      cur=$("$cmd" -w 5 -S "$src" 2>/dev/null | grep -n -xF -- "-A $src -j $dst" | head -1 | cut -d: -f1)
+      case "$cur" in ''|*[!0-9]*) cur=0 ;; esac
+      [ "$cur" = "$((ln + 1))" ] && return 0
+      "$cmd" -w 5 -D "$src" -j "$dst" 2>/dev/null || return 1
+      rc=1
+    else
+      return 0
+    fi
+  fi
   [ "$rc" = 0 ] && return 0
   [ "$rc" = 4 ] && return 4
-  case "$pos" in I) "$cmd" -w 5 -I "$src" 1 -j "$dst" 2>/dev/null ;; *) "$cmd" -w 5 -A "$src" -j "$dst" 2>/dev/null ;; esac
+  case "$pos" in
+    I) "$cmd" -w 5 -I "$src" 1 -j "$dst" 2>/dev/null ;;
+    ADG)
+      # v1.5.1：给 AdGuard / 加速类模块让路，不抢规则位——插到 ADGUARD_OUT 跳转之后；
+      # 没有该链（或查不到）就追加到链尾，宁可排后面也不占别人的位。
+      # 注意 -S 第一行是 -P 策略行，所以 grep -n 的行号正好等于 -I 需要的位置。
+      ln=$("$cmd" -w 5 -S "$src" 2>/dev/null | grep -n -xF -- "-A $src -j ADGUARD_OUT" | head -1 | cut -d: -f1)
+      case "$ln" in ''|*[!0-9]*) ln=0 ;; esac
+      if [ "$ln" -gt 0 ]; then
+        "$cmd" -w 5 -I "$src" "$ln" -j "$dst" 2>/dev/null || "$cmd" -w 5 -A "$src" -j "$dst" 2>/dev/null
+      else
+        "$cmd" -w 5 -A "$src" -j "$dst" 2>/dev/null
+      fi
+      ;;
+    *) "$cmd" -w 5 -A "$src" -j "$dst" 2>/dev/null ;;
+  esac
 }
 
 # coloros-cloud-block 启动脚本：建链、灌规则、起自动刷新、侦察与守护（v1.2.12）
@@ -174,12 +206,12 @@ ensure_chains() {
   ipw iptables -n -L $CI >/dev/null 2>&1 || ipw iptables -N $CI
   # v1.2.12 共存：AGH/Clash 等模块会往 OUTPUT 头部插链，这里把我们的跳转清成唯一一条并放回首位，
   # 否则它们的 NFQUEUE/RETURN 规则会先于我们的 DROP 生效
-  jump_unique iptables OUTPUT $CO I
+  jump_unique iptables OUTPUT $CO ADG
   jump_unique iptables INPUT $CI I
   if [ "$IPV6_ENABLE" = 1 ] && have6; then
     ipw ip6tables -n -L $C6O >/dev/null 2>&1 || ipw ip6tables -N $C6O
     ipw ip6tables -n -L $C6I >/dev/null 2>&1 || ipw ip6tables -N $C6I
-    jump_unique ip6tables OUTPUT $C6O I
+    jump_unique ip6tables OUTPUT $C6O ADG
     jump_unique ip6tables INPUT $C6I I
   fi
 }
@@ -588,16 +620,56 @@ rm -f /data/local/tmp/ccb-volkey.fifo
 # 放在单次模式退出之前：热加载也要把这条快照循环补起来。
 SNAPF=/data/local/tmp/ccb-snap.pid
 if [ -d "$MODDIR/webroot" ]; then
-  sp=$(cat "$SNAPF" 2>/dev/null)
-  if [ -n "$sp" ] && kill -0 "$sp" 2>/dev/null; then
-    cat "/proc/$sp/cmdline" 2>/dev/null | tr '\0' ' ' | grep -q 'ccb-snap' || sp=""
+  # v1.5.1：umask 只约束新建文件，历史上被 umask 000 放大成 666 的旧文件要就地自愈一次
+  chmod 644 "$MODDIR/webroot/ccb-live.txt" 2>/dev/null
+  chmod 644 "$SNAPF" 2>/dev/null
+  chmod 644 "$CAND" 2>/dev/null
+  chmod 644 /data/adb/ccb-newpkgs.tsv 2>/dev/null
+  # v1.4.8：不再只信 pid 文件。热加载时旧循环还在、pid 文件可能被覆盖或失效，
+  # 只靠 pid 校验会叠出第二条循环（实测出现过两条同时写同一个 tmp）。
+  # 这里直接遍历 /proc 认领：留一条、多余的收掉，一条都没有才新建。
+  snap_keep=""
+  for d in /proc/[0-9]*; do
+    snap_p=${d#/proc/}
+    [ "$snap_p" = "$$" ] && continue
+    snap_cl=$(cat "$d/cmdline" 2>/dev/null | tr '\0' ' ')
+    case "$snap_cl" in
+      *ccb-snap-loop*)
+        if [ -z "$snap_keep" ]; then
+          snap_keep=$snap_p
+        else
+          kill -9 "$snap_p" 2>/dev/null
+          log "WebUI 快照循环重复 pid=$snap_p，已收掉"
+        fi
+        ;;
+      *state.sh*ccb-live.tmp*|*ccb-live.tmp*state.sh*)
+        kill -9 "$snap_p" 2>/dev/null
+        log "WebUI 快照循环旧格式 pid=$snap_p，已换成新版"
+        ;;
+    esac
+  done
+  if [ -n "$snap_keep" ]; then
+    [ "$(cat "$SNAPF" 2>/dev/null)" = "$snap_keep" ] || echo "$snap_keep" > "$SNAPF"
   else
-    sp=""
-  fi
-  if [ -z "$sp" ]; then
-    setsid sh -c "echo \$\$ > '$SNAPF'; while :; do sh '$MODDIR/webroot/state.sh' > '$MODDIR/webroot/ccb-live.tmp' 2>&1; mv -f '$MODDIR/webroot/ccb-live.tmp' '$MODDIR/webroot/ccb-live.txt'; sleep 5; done" >/dev/null 2>&1 &
+    rm -f "$SNAPF"
+    setsid sh -c "echo \$\$ > '$SNAPF'; while :; do sh '$MODDIR/webroot/state.sh' > '$MODDIR/webroot/ccb-live.tmp' 2>&1; cmp -s '$MODDIR/webroot/ccb-live.tmp' '$MODDIR/webroot/ccb-live.txt' || mv -f '$MODDIR/webroot/ccb-live.tmp' '$MODDIR/webroot/ccb-live.txt'; [ -f '$MODDIR/webroot/ccb-live.tmp' ] && rm -f '$MODDIR/webroot/ccb-live.tmp'; sleep 5; done # ccb-snap-loop" >/dev/null 2>&1 &
     sleep 1
-    log "WebUI 状态快照循环已启动 pid=$(cat "$SNAPF" 2>/dev/null)（5s）"
+    # v1.5.1：pid 由子进程自己写进 SNAPF，开机早期 ps 抓取会落空（日志出现 pid= 空白），
+    # 改成轮询读 pid 文件，最多 3 次 × 1 秒，最后才退回 ps
+    snap_new=
+    snap_try=0
+    while [ "$snap_try" -lt 3 ]; do
+      snap_new=$(cat "$SNAPF" 2>/dev/null)
+      [ -n "$snap_new" ] && [ -d "/proc/$snap_new" ] && break
+      snap_new=
+      snap_try=$((snap_try + 1))
+      [ "$snap_try" -lt 3 ] && sleep 1
+    done
+    if [ -z "$snap_new" ]; then
+      snap_new=$(ps -A -o PID,ARGS 2>/dev/null | grep '[c]cb-snap-loop' | awk 'NR==1{print $1}')
+    fi
+    [ -n "$snap_new" ] && echo "$snap_new" > "$SNAPF"
+    log "WebUI 状态快照循环已启动 pid=${snap_new:-?}（5s）"
   fi
 fi
 
