@@ -8,15 +8,15 @@ ColorOS / OPPO 的远程管控下发与统计回传，靠一组固定的云端�
 
 - 自建 iptables 链 `ccb_out` / `ccb_in`，在 filter 表的 OUTPUT/INPUT 各挂一个跳转，规则只写在自己的链里，不动别人的规则。
 - 三层拦截：
-  1. 静态 IP 表（config 里 23 条，含两组轮换池 111.206.29.x / 106.38.225.x，另加上报网关 61.241.148.1、111.206.136.5）；
-  2. 动态域名表（config 里 10 个域名，每 3600 秒重新解析，解析到的地址自动进链）。
+  1. 静态 IP 表（config 里 67 条，含两组轮换池 111.206.29.x / 106.38.225.x，另加上报网关 61.241.148.1、111.206.136.5）；
+  2. 动态域名表（config 里 66 个域名，每 3600 秒重新解析，解析到的地址自动进链）。
      解析用 Magisk busybox 的 `nslookup` 取回该域名的**全部** A 记录；只取一条会漏掉同一域名的其他 IP。取不到时退回 `ping`。AAAA 记录 busybox 查不了，单独走 DoH（见下条）。
      DNS 答案常在回源地址与地区边缘节点之间切换，上一轮解析到的地址默认保留 24 小时（`DYNAMIC_STICKY_HOURS`，0=不保留），避免换一批答案就把旧的边缘 IP 全清掉；超过时长的缓存条目自动淘汰。
-     动态表另有条数上限 `DYNAMIC_MAX`（默认 24）：本轮解析到的地址优先保留，其余按时间新→旧补，超出上限丢掉最旧的，防止规则数越堆越多波及共用边缘节点。调低到 24 的原因是实测 40 条会被本地运营商 CDN 顶满，而那批节点常被其它业务共用。
-  3. 按 uid 断网（`BLOCK_UIDS`，默认 10102 = DCS 统计采集）：整包丢出站流量，IP 换段也逃不掉。把 `BLOCK_UIDS` 清空（只留空行也算清空）后，跳转与 `ccb_uid` 链会一并摘除，不留空链。
+     动态表另有条数上限 `DYNAMIC_MAX`（默认 240）：本轮解析到的地址优先保留，其余按时间新→旧补，超出上限丢掉最旧的。上限只为防止规则数无界增长，66 个域名的解析结果通常撑不满。
+  3. 按 uid 断网（`BLOCK_UIDS`，默认 19 个 uid，含 10102 DCS 统计采集）：整包丢出站流量，IP 换段也逃不掉。把 `BLOCK_UIDS` 清空（只留空行也算清空）后，跳转与 `ccb_uid` 链会一并摘除，不留空链。
 - 可选 IPv6：`IPV6_ENABLE=1` 时 `ip6tables` 同步一套 `ccb6_out` / `ccb6_in`，另有 `ccb6_uid` 与 v4 的按 uid 断网同源——同一个进程换 v6 连接也照样断。AAAA 记录走 DoH 的 JSON 接口取（`IPV6_DOH=1`，默认阿里，失败退 DNSPod）：busybox 的 `nslookup` 只回 A，本机 `ping6` 又解析不了域名，所以这条路是唯一能拿到 AAAA 的。改回 `IPV6_ENABLE=0` 会摘掉跳转并删除 v6 三条链。
-- 说明：截至 2026-11-29 实测，配置里 10 个域名都还没有 AAAA 记录，所以 v6 规则数通常为 0；这套 v6 逻辑是「对方上 v6 当天就能拦住」的预留，不是当前生效的拦截面。真正当下有效的是 `ccb6_uid`：它按 uid 断，不依赖 DNS。
-- 可选整包断网：默认关闭，打开后按包名查 UID 直接丢出站流量；关掉时跳转与链一并清理。
+- 说明：配置里的域名多数还没有 AAAA 记录，所以 v6 出站规则数通常很小；这套 v6 逻辑是「对方上 v6 当天就能拦住」的预留，不是当前生效的拦截面。真正当下有效的是 `ccb6_uid`：它按 uid 断，不依赖 DNS。
+- 按包名断网（`BLOCK_PKGS`）：填包名即整包丢出站流量。每次刷新都从 `/data/system/packages.list` 重新解析当前 uid，应用重装、清数据导致 uid 变化时自动跟上——只写死 uid 的名单正是在这里静默失效的。
 - 终止动作：默认用 `REJECT --reject-with icmp-port-unreachable` 而不是 `DROP`，连接立刻失败，应用不会拖着反复重连；想回到静默黑洞把 `REJECT_ENABLE=0` 即可。实测同一目标 `DROP` 要等 3.0 秒超时，`REJECT` 约 1 毫秒失败。
 - 上传目标侦察（默认只观察）：`detect.sh` 按间隔采样 socket 表，把监视 uid 连到的新目标记进候选表，并用只计数不丢包的 `ccb_detect` / `ccb6_detect` 链量上传字节（v4/v6 各一条，规则按 `uid + 目的 IP` 记，端口不拆）；自动晋升默认关（`DETECT_AUTOPROMOTE=0`），需要时手动跑 `ccb-promote.sh`。
 
@@ -26,7 +26,7 @@ ColorOS / OPPO 的远程管控下发与统计回传，靠一组固定的云端�
 
 ```
 module.prop      模块信息
-config.conf      配置（9 节：静态 IP 表、动态域名表、刷新间隔、按 uid 断网、IPv6、整包断网、上传侦察、守护、新包观察）
+config.conf      配置（11 节：静态 IP 表、动态域名、按 uid 断网、按包名断网、业务放行、整包断网、IPv6、上传侦察、守护、新包观察、仓库与音量键入口）
 service.sh       启动：建链、灌规则、起自动刷新
 detect.sh        侦察：采样连接表，记录新上传目标（达标自动晋升）
 ccb-guard.sh     守护：进程/链异常时自动重建
@@ -44,7 +44,7 @@ webroot/act.sh      WebUI 动作脚本（重建规则 / 切开关 / 看日志）
 META-INF/…       安装入口
 ```
 
-`README.md`、`CHANGELOG.md`、`DISCLAIMER.md`、`docs/ENDPOINTS.md` 四份文档的源文件只有一处：`build_ccb.py`（维护者本机）里对应的 `README` / `CHANGELOG` / `DISCLAIMER` / `ENDPOINTS` 常量就是正文，仓库同名文件与包内副本都由它生成，改一处即可同步。
+四份文档直接维护在仓库根目录；`build.py` 只负责按 `service.sh` 内容重算快照指纹并打包，不改文档正文。
 
 ## 生效与回退
 
@@ -67,7 +67,7 @@ KernelSU / APatch 的 WebUI 里直接打开模块页面，入口是 `webroot/ind
 
 - 显示：版本、出站/入站规则数、v6 出站、uid 断网条数、动态表条数、最近刷新时间，以及刷新循环 / 上传侦察 / 守护 / 音量键跳转的运行状态。
 - 动作：刷新状态、重建规则、切换跳转开关、查看最近日志；命令输出可一键复制。
-- 取数通路：`service.sh` 启动一条 root 常驻循环，每 5 秒执行 `webroot/state.sh`，结果原子替换写进 `webroot/ccb-live.txt`，内容没变就不落盘。页面只用 `fetch` 读这个文件，不调 `exec`、不等回调——部分宿主（如装在 Magisk 上的 KernelSU WebUI）能调 `exec`/`spawn`，但结果不回传、命令写文件的副作用也不落盘，页面只会读到空。
+- 取数通路：`service.sh` 启动一条 root 常驻循环执行 `webroot/state.sh`，结果原子替换写进 `webroot/ccb-live.txt`，内容没变就不落盘。固定 5 秒一次；息屏时系统冻结后台进程，实际等于暂停，亮屏立即恢复。页面只用 `fetch` 读这个文件，不调 `exec`、不等回调——部分宿主（如装在 Magisk 上的 KernelSU WebUI）能调 `exec`/`spawn`，但结果不回传、命令写文件的副作用也不落盘，页面只会读到空。
 - 动作结果：单独写进 `webroot/ccb-act.out`，与状态快照彻底分开。宿主不执行时页面不报假成功，而是给出等价的可执行命令，复制到面具「操作」面板或 root 终端执行即可。
 - 兼容：不支持 `exec` 的宿主仍能显示状态（走快照文件）；快照不可用时才退回 `exec` 通路。
 
@@ -91,20 +91,20 @@ KernelSU / APatch 的 WebUI 里直接打开模块页面，入口是 `webroot/ind
 
 此前的短板是：刷新循环或侦察进程被系统杀掉后，只能等下次开机或手动跑脚本才恢复。独立的小循环 `ccb-guard.sh` 兜底：
 
-- 每 `GUARD_INTERVAL`（默认 300）秒检查三项：`ccb_out`/`ccb_in` 链与 OUTPUT/INPUT 跳转是否还在、刷新循环是否活着、侦察进程是否活着
+- 每 `GUARD_INTERVAL`（默认 60）秒检查三项：`ccb_out`/`ccb_in` 链与 OUTPUT/INPUT 跳转是否还在、刷新循环是否活着、侦察进程是否活着
 - 判定进程存活时不只看 pid，还会读 `/proc/<pid>/cmdline` 比对 `service.sh` / `detect.sh`，避免 pid 复用误判
 - 连续 `GUARD_FAILS`（默认 2）次异常才动手，防止一过性抖动导致反复重灌规则；恢复后计数自动清零
 - 重建方式就是跑一次本模块的 `service.sh`：不重启手机、不动别人的规则、不额外占用网络
 - 守护自己也是一个普通 shell 循环，用 setsid 分离；模块目录消失时自行退出，卸载时 `uninstall.sh` 会一并收掉
 - 日志里以 `[guard]` 开头，`action.sh` 能看到守护进程状态
-- 开关都在 config 第 8 节：`GUARD_ENABLE`（默认 1，改 0 后守护自行退出，重跑 `service.sh` 生效）、`GUARD_INTERVAL`（默认 300 秒）、`GUARD_FAILS`（默认 2 次）
+- 开关都在 config 第 8 节：`GUARD_ENABLE`（默认 1，改 0 后守护自行退出，重跑 `service.sh` 生效）、`GUARD_INTERVAL`（默认 60 秒）、`GUARD_FAILS`（默认 2 次）
 - 侦察/守护都是单实例：启动前按 `/proc/<pid>/cmdline` 扫一遍本模块脚本，pid 文件被系统清掉也能把孤儿收掉，不会出现双份采样
 
 ## 新包首次联网
 
 原来的侦察只看 `DETECT_UIDS`／`DETECT_PKGS` 里的应用，新装的应用自己往外传，落在名单外就看不见。这一节补上这块：
 
-- 每轮采样用 `pm list packages -U` 重建包表，并把上一轮的包表留成 `.prev`；两轮比对里「上一轮没有」的包就算新出现
+- 每轮采样读 `/data/system/packages.list` 重建包表，并把上一轮的包表留成 `.prev`；两轮比对里「上一轮没有」的包就算新出现
 - 新包写进 `/data/adb/ccb-newpkgs.tsv`，字段：uid、包名、发现时间、首次联网时间、首个目标 IP:端口/协议
 - 同时把这个 uid 临时并进监视名单，观察 `NEWPKG_DAYS`（默认 7）天；期间它的第一个对外连接会记一条 `[newpkg] 首次联网` 日志，目标地址也进候选表
 - 超过观察窗口仍未联网的条目自动清掉，名单不会无限增长；`action.sh` 里能看到「观察中 N 条 + 最近 5 条」
@@ -136,7 +136,7 @@ KernelSU / APatch 的 WebUI 里直接打开模块页面，入口是 `webroot/ind
 3. 把本地 zip 交给使用者确认；确认后再把文件推到仓库，仓库的 CI 会按 `module.prop` 的 version 自动发 Release。
 4. 仓库 CI 只能重建包，跑不了设备自检；所以「先本地自检通过、再推仓库」这一步只能由维护者保证。
 
-配套脚本：`ccb-hotload.ps1`（只热加载 + 轻量体检）、`ccb-hotload.ps1 -Mode full`（热加载 + 全量自检）、`ccb-test.sh quick`（设备端体检，约 11 秒）、`ccb-test.sh full`（设备端全量断言，约 4 分钟，含守护与 v6 专项）。全量跑之前会把动态表、追加名单、候选表、新包表备份到 `/data/local/tmp/ccb-test-bak`，跑完原样还原，测试不在设备上留副作用。
+配套脚本：`ccb-hotload.ps1`（只热加载 + 轻量体检）、`ccb-hotload.ps1 -Mode full`（热加载 + 全量自检）、`ccb-check.sh quick`（设备端体检，约 11 秒）、`ccb-check.sh full`（设备端全量断言，约 4 分钟，含守护与 v6 专项）。全量跑之前会把动态表、追加名单、候选表、新包表备份到 `/data/local/tmp/ccb-test-bak`，跑完原样还原，测试不在设备上留副作用。
 
 ## 已知局限
 

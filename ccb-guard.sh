@@ -54,18 +54,15 @@ while :; do
   fi
   need=""
   chain_ok || need="${need}链或跳转缺失;"
-  # v1.2.12：别的模块（AGH/Clash 等）频繁抢 xtables 锁时，规则可能只灌进去一部分，
-  # 这里按 ccb-ips 的条数核对出站 DROP 数量，少了下轮直接重建
+  # 规则数核对：ccb-ips 里同时存着 v4 和 v6 地址，v6 只进 ip6tables。
+# 旧版拿总行数比 v4 规则数、再用 20% 容差兜住差口，实际是把「v6 地址占了多少」当成噪声——
+# v6 少时看不出，v6 多时会误判规则不足并反复重建。这里改成只数 v4 地址，严格比对。
   n4=$(ipw iptables -S ccb_out 2>/dev/null | grep -cE -- '-j (DROP|REJECT)')
-  want=$(grep -c . "$IPF" 2>/dev/null)
-  case "$want" in ''|*[!0-9]*) want=0 ;; esac
+  want4=$(grep -vc ':' "$IPF" 2>/dev/null)
+  case "$want4" in ''|*[!0-9]*) want4=0 ;; esac
   case "$n4" in ''|*[!0-9]*) n4=0 ;; esac
-  # 容差说明：ccb-ips 是域名解析结果的原始清单，同一 IP 既在静态表又在本轮解析结果里时，
-  # 装进 iptables 后会被去重，实际规则数恒比清单行数少一两条（实测 31 vs 32）。
-  # 用严格相等去核对等于每轮都判"不足"并无条件重建，所以留 20% 容差，
-  # 只有规则真的掉了两成以上才认为出问题。
-  if [ "$want" -gt 0 ] && [ "$n4" -lt $(( want - want / 5 )) ]; then
-    need="${need}出站规则不足($n4/$want,阈值$(( want - want / 5 )));"
+  if [ "$want4" -gt 0 ] && [ "$n4" -lt "$want4" ]; then
+    need="${need}出站规则不足($n4/$want4);"
   fi
   # v1.5.1：跳转不再抢首位（给 AdGuard/加速类模块让路），这里改为只校验 OUTPUT 里存在且唯一，
   # 位次由 jump_unique 每轮收敛，不再要求排第一
@@ -105,8 +102,8 @@ while :; do
     fails=0
   fi
 
-  iv=${GUARD_INTERVAL:-300}
-  case "$iv" in ''|*[!0-9]*) iv=300 ;; esac
+  iv=${GUARD_INTERVAL:-60}
+  case "$iv" in ''|*[!0-9]*) iv=60 ;; esac
   [ "$iv" -lt 30 ] 2>/dev/null && iv=30
   sleep "$iv"
 done

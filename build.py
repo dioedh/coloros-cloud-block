@@ -1,66 +1,63 @@
-"""把仓库根目录的模块文件打成 Magisk 可刷的 zip，输出到 dist/。
+# -*- coding: utf-8 -*-
+"""coloros-cloud-block 打包器
 
-用法：python3 build.py
+替代丢失的 build_ccb.py：直接以本目录的成品文件为准打包，构建时重算 service.sh
+的内容指纹，保证快照循环能识别内容变化并自动换新循环。
+
+用法：python build.py
 """
+import hashlib, io, os, re, sys, zipfile
 
-import os
-import re
-import zipfile
-
-ROOT = os.path.dirname(os.path.abspath(__file__))
-
-FILES = [
-    ('module.prop', 0o644),
-    ('config.conf', 0o644),
-    ('service.sh', 0o755),
-    ('uninstall.sh', 0o755),
-    ('action.sh', 0o755),
-    ('detect.sh', 0o755),
-    ('ccb-guard.sh', 0o755),
-    ('ccb-promote.sh', 0o755),
-    ('customize.sh', 0o755),
-    ('README.md', 0o644),
-    ('CHANGELOG.md', 0o644),
-    ('DISCLAIMER.md', 0o644),
-    ('docs/ENDPOINTS.md', 0o644),
-    ('webroot/index.html', 0o644),
-    ('webroot/state.sh', 0o755),
-    ('webroot/act.sh', 0o755),
-    ('skip_mount', 0o644),
-    ('META-INF/com/google/android/update-binary', 0o755),
-    ('META-INF/com/google/android/updater-script', 0o644),
-]
+SRC = os.path.dirname(os.path.abspath(__file__))
+OUTDIR = os.path.dirname(SRC)
+SKIP = {'build.py', 'fix_v1510.py', '__pycache__'}
 
 
-def module_version():
-    with open(os.path.join(ROOT, 'module.prop'), encoding='utf-8') as f:
-        m = re.search(r'^version=(.+)$', f.read(), re.M)
+def resign(src_dir):
+    """重算 service.sh 指纹：先把指纹字段归一成占位符再算，避免自引用。"""
+    p = os.path.join(src_dir, 'service.sh')
+    t = io.open(p, encoding='utf-8').read()
+    m = re.search(r'(?m)^SNAPSIG=([0-9a-f]{8})$', t)
     if not m:
-        raise SystemExit('module.prop 里没有 version')
-    dash = m.group(1).strip()
-    return dash
+        return None
+    old = m.group(1)
+    norm = re.sub(r'(?m)^SNAPSIG=[0-9a-f]{8}$', 'SNAPSIG=__SIG__', t)
+    norm = re.sub(r'ccb-snap-loop-[0-9a-f]{8}', 'ccb-snap-loop-__SIG__', norm)
+    new = hashlib.sha256(norm.encode('utf-8')).hexdigest()[:8]
+    if new != old:
+        t = re.sub(r'(?m)^SNAPSIG=[0-9a-f]{8}$', 'SNAPSIG=' + new, t)
+        t = re.sub(r'ccb-snap-loop-[0-9a-f]{8}', 'ccb-snap-loop-' + new, t)
+        io.open(p, 'w', encoding='utf-8', newline='\n').write(t)
+    return old, new
 
 
 def main():
-    ver = module_version()
-    zip_path = os.path.join(ROOT, 'dist', f'coloros-cloud-block-{ver}.zip')
-    os.makedirs(os.path.dirname(zip_path), exist_ok=True)
-    if os.path.exists(zip_path):
-        os.remove(zip_path)
+    prop = io.open(os.path.join(SRC, 'module.prop'), encoding='utf-8').read()
+    ver = re.search(r'^version=(.+)$', prop, re.M).group(1).strip()
+    code = re.search(r'^versionCode=(\d+)$', prop, re.M).group(1).strip()
+    old, new = resign(SRC)
+    if old:
+        print('service.sh 指纹 %s -> %s' % (old, new))
 
-    # 模块 zip 用存储方式打包：与设备上正在用的包保持一致的封装习惯，也便于逐字节比对
-    with zipfile.ZipFile(zip_path, 'w', zipfile.ZIP_STORED) as z:
-        for name, mode in FILES:
-            with open(os.path.join(ROOT, name), 'rb') as f:
-                data = f.read()
-            info = zipfile.ZipInfo(name)
-            info.external_attr = (0o100000 | mode) << 16
-            info.date_time = (2026, 11, 28, 21, 10, 0)
-            info.create_system = 0
-            info.compress_type = zipfile.ZIP_STORED
-            z.writestr(info, data)
+    files = []
+    for root, dirs, names in os.walk(SRC):
+        dirs[:] = [d for d in dirs if d not in SKIP]
+        for n in sorted(names):
+            if n in SKIP or n.endswith('.py') or n.endswith('.pyc'):
+                continue
+            full = os.path.join(root, n)
+            files.append((os.path.relpath(full, SRC).replace('\\', '/'), full))
+    files.sort()
 
-    print('built', zip_path, os.path.getsize(zip_path), 'bytes', len(FILES), 'entries')
+    out = os.path.join(OUTDIR, 'coloros-cloud-block-%s.zip' % ver)
+    with zipfile.ZipFile(out, 'w', zipfile.ZIP_STORED) as z:
+        for arc, full in files:
+            zi = zipfile.ZipInfo(arc, date_time=(2026, 12, 2, 0, 0, 0))
+            zi.external_attr = (0o644 & 0xFFFF) << 16
+            with io.open(full, 'rb') as f:
+                z.writestr(zi, f.read())
+    print('built %s %d bytes %d entries' % (out, os.path.getsize(out), len(files)))
+    print('version=%s versionCode=%s' % (ver, code))
 
 
 if __name__ == '__main__':

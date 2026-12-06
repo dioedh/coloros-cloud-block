@@ -1,5 +1,162 @@
 # 更新记录
 
+## v1.6.1（2026-12-06）
+
+- 快照循环改固定 5s 轮询，删掉「亮屏 5s / 息屏 30s」的屏态分支。原来息屏时靠 sleep 30 降频，但系统会把后台进程冻结、sleep 不计时（实测 30s 能拖到 130s 以上），结果亮屏后要等半分钟页面才更新。改恒定 5s：息屏时进程被冻结，本来就不耗电；亮屏立即恢复，5s 内刷新。
+
+## v1.6.0（2026-12-06）
+
+**全面重构：删掉全部历史补丁，同一功能只留一套实现。**
+
+- `jump_unique` 重写。旧版删重复只做一次循环、ADG 模式下「插入位置」和「校验位置」用的是两套坐标（插入取 -S 行号，校验取行号+1），导致规则位次每轮都被判错、删了重插，链条长期抖动。现统一按规则序号处理，插入与校验同源。
+- IPv6 解析重写。旧版靠 4 个临时状态文件（`ccb-v6-stop` / `ccb-v6-failn` / `ccb-v6-fails` / `ccb-v6-round`）叠出熔断 + 静默 + 告警三套判断。现改为进程内计数，熔断只在连续失败时触发，告警状态只用一个文件 `ccb-v6-alarm`，且只在翻转时写日志。
+- DoH 告警口径修正。旧版以「本轮所有域名都解析失败」判 DoH 不可用，但配置里的域名多数本来就没有 AAAA 记录，返回空结果被算成失败，于是每轮误报 down。现只在本轮触发熔断时判 down。
+- 删除 `PKG_BLOCK_ENABLE` / `PKG_LIST`。这套整包断网机制与 v1.5.29 新增的 `BLOCK_PKGS` 功能重复，且靠 `pm list packages -U` 解析 uid，对共享 uid 的包查不到。整段移除，整包断网统一走 `BLOCK_PKGS`（按包表解析、App 重装自动跟上）。
+- 名单为空时由 `apply_uid_rules` 自己摘跳转、清链、删链，不再依赖主流程的 else 分支，避免只清配置却留下残链继续断网。
+- 四类常驻进程（刷新循环 / 侦察 / 守护 / 快照）的存活判定统一为 `daemon_alive`：pid 文件 + 进程存在 + cmdline 标记 + 脚本 mtime 不得新于进程。此前各写一套，有的校 mtime 有的不校，热加载后会出现「新脚本 + 旧进程」长期并存。
+- `detect.sh` 的 `watch_uids` / `build_pkgmap` 改用 `/data/system/packages.list`，删掉对 `pm list packages -U` 的依赖（该命令不列出 platform 共享 uid 的包，那些包的流量永远采不到）。
+- `ccb-guard.sh` 规则数核对改按 v4 口径严格比对，删除 20% 容差。旧版拿 v4+v6 的总行数比 v4 规则数，再用容差掩盖差口，v6 地址多时会误判规则不足并反复重建。
+- `action.sh` 按键结果处理抽成 `do_jump`，两个调用点共用，避免改一处忘另一处。
+- 移除全部失效的 `v1.x.y：` 补丁注释，改为说明「为什么这么做」。
+
+## v1.5.29（2026-12-06）
+
+- 修复输入法断网静默失效：默认输入法 app.msime.android 于 12-06 14:27 重装，uid 由 10381 变为 10388。模块仍按写死的 10381 下发 REJECT，规则拦的是一个不存在的 uid，真身 10388 无任何限制、可自由联网（其用户词库在一个月内从 266 KB 涨到 278 KB，印证在线同步在跑）。日志与自检此前只报「uid 缺失 10381」，看不出是哪个 App 漏了。
+- 新增按包名断网 BLOCK_PKGS：每次刷新从 /data/system/packages.list 解析当前 uid 后再下发，与 BLOCK_UIDS 合并去重。App 重装、清数据、切换用户导致 uid 变化时自动跟上。
+- 移除 BLOCK_UIDS 中已失效的 10381，改由 BLOCK_PKGS 的 app.msime.android 承担。
+- 修复配套隐患：主流程判断是否保留 ccb_uid 链时只看 BLOCK_UIDS，只配包名（不配 uid）会掉进 else 分支，把刚建好的链直接删掉。条件已并入 BLOCK_PKGS。
+- PKG_LIST 的 uid 解析由 pm list packages -U 改为读包表，避免共享 uid 的包解析不到。
+- WebUI 新增「包名断网」项，直接显示解析结果（如 app.msime.android=10388）；自检把包名解析失败并入异常统计。
+## v1.5.28（2026-12-04）
+
+- 修复冷启动空窗：service.sh 需串行解析 66 个域名的 A 与 AAAA 记录，实测重启后要 90 秒左右才把规则灌进内核，这段时间 out=0、uid=0，所有云控完全裸奔。新增 quick_guard()，先用「静态 IP + 追加名单 + 上一轮动态缓存」在 1~2 秒内建起等效防护，随后 collect_ips 再完整解析重建，两次之间只剩毫秒级 flush 窗口。
+- 抽出 apply_uid_rules()，正式流程与首屏快速防护共用同一套 uid 下发逻辑，避免两处代码漂移。
+- resolve6 增加熔断：连续 5 个域名 DoH 两家都不回就判定本轮通路不可用，跳过剩余 AAAA 查询，避免断网/开机早期把解析拖到十几分钟；每轮开始时重置熔断状态。
+- 修复 uid 存在性误报：原用 pm list packages -U 取包表，它对 platform 共享 uid 一类包不列出（com.coloros.regservice/10196 被隐藏），每轮都误报「uid 缺失」。改读 /data/system/packages.list 第二列。
+## v1.5.27（2026-12-04）
+
+- 修复 v1.5.26 引入的严重缺陷：BLOCK_UIDS 的说明注释被写进了引号内部，被 shell 当作值参与分词，其中「当前 0 流量」的 0 被识别成 uid 0，导致 root/内核整包 REJECT（会连带断掉 mihomo、模块自身与系统服务网络）；同时注释内的 10147/10165/10292 被重复解析，各多下发一条。
+- 注释移出引号外，并加固解析逻辑：脚本层面强制跳过 uid 0、同一 uid 去重后只下发一次。
+- 修复后 BLOCK_UIDS 稳定为 20 个 uid。
+## v1.5.26（2026-12-04）
+
+- 补拦三个采集型系统组件：10147 com.qualcomm.qti.devicestatisticsservice（PERSISTENT 高通设备统计服务，持 INJECT_EVENTS/MANAGE_USERS 等特权）、10165 com.oplus.beaconlink（OPPO 信标链路，被 com.heytap.usercenter 的登录 receiver 引用）、10292 com.android.adservices.api（Google 广告隐私沙盒）。
+- 三者拦截时均为 0 连接、0.00 MB，属静默待采状态；断网仅阻断其联网上报，不改变进程存活与本地行为。
+- 断网后 BLOCK_UIDS 共 20 个 uid，IPv4/IPv6 双栈生效。
+## v1.5.25（2026-12-04）
+
+- 新增整包断网 uid 10381（app.msime.android，当前默认输入法）。该输入法为侧载安装（installerPackageName=null），持有 INTERNET 与 RECORD_AUDIO，且数据目录内含 cloud-clipboard-keystore（云剪贴板通道）。
+- 该输入法自带完整离线语音识别（sherpa-onnx + x-asr-zh-en-offline Zipformer 中英标点模型 171 MB、流式模型 165 MB、sense-voice-small 234 MB），语音输入不依赖网络；断网后本地打字与离线语音均正常，仅云剪贴板、联网词库、皮肤下载等在线功能失效。
+## v1.5.24（2026-12-04）
+
+- 修复 IPv6 拦截整体失效：have6() 只查主路由表（`ip -6 route show default`），而 Android 走策略路由，default 全在各网络表（wlan0 / rmnet_data*），主表恒为空，导致被判成「无 v6 出口」，整条 ccb6 链不建规则。实测本机有 global v6 地址且 `curl -6` 可通，华为应用市场正通过 2408:... 直连；本版改为逐表查 default 并排除 unreachable/dummy。
+- IPv6 入站补 ESTABLISHED/RELATED 放行，与 IPv4 对齐。
+- ALLOW_UIDS 同步下发到 ccb6_out，避免 v6 拦截生效后把天气等业务连带断掉。
+## v1.5.23（2026-12-03）
+
+- 新增整包放行 ALLOW_UIDS：指定 uid 跳过全部 IP 拦截（排在 REJECT 之前），入站统一放行 ESTABLISHED/RELATED 响应。天气图片 CDN 全国多节点轮换，固定 IP 白名单跟不上，改为按 uid 放行。
+- 修复天气图片加载失败：weatherfs.oppomobile.com 与云控端点共用 CDN IP（实测曾落到 223.244.5.88/89/90，后又轮换到 120.223.x / 125.76.x），被 ccb_out 误拦；为天气 uid 10198/10320 整包放行。
+- 修复放行链位置缺陷：ccb_detect 原追加在 ccb_out 链尾，已被 REJECT 命中的包进不了该链，其中的 RETURN 放行与上传计数全部失效；改为插到链首。
+## v1.5.22（2026-12-03）
+
+- 按实机取证扩充 BLOCK_UIDS 1 → 16：新增 com.coloros.regservice(10196，开机 4.5 小时上行 100.6 MB)、com.oplus.pantanal.ums(10141 画像)、com.opos.ads(10161 广告)、com.oplus.remotecontrol(10097 远程控制)、com.oplus.uxdesign(10266)、com.oppo.ctautoregist(10100)、com.coloros.bootreg(10132)、com.oplus.cosa(10164)、com.coloros.sceneservice(10137)、com.oplus.deepthinker(10218)、com.oplus.metis(10122)、com.oplus.aiunit(10158)、com.heytap.quicksearchbox(10113)、com.coloros.phonemanager(10135)、com.coloros.digitalwellbeing(10178)。
+- 新增 .fxltsbl.com / xltsbl.com（备案主体：中国移动通信集团终端有限公司，regservice 唯一硬编码上报域）及其真实 IP 117.134.71.39 / 117.161.2.7。
+- 保留不断网：账号、定位、天气、设备互联、云服务、闹钟日历及全部第三方 App（避免破坏功能）。
+
+## v1.5.21（2026-12-03）
+
+- ccb-watch.tmp 乃长期必留的监视清单，被检测项按 *.tmp 判为残留误报。改名为 /data/adb/ccb-watch，启动时清掉旧文件。
+
+## v1.5.20（2026-12-03）
+
+- 修复动态域名层在本地 DNS 被劫持后整体失效：dns-filter 把本机 DNS 劫持后，
+slookup / ping 都拿不到 A 记录，实测 64 个域名只解析出 8 条，等同只剩静态 IP 兜底。
+- esolve() 增加 DoH 兜底（https://dns.alidns.com/resolve?type=A），连续 5 个域名失败即放弃本轮，断网时不会逐域名空等。
+- 新增配置 IPV4_DOH / IPV4_DOH_URL。
+
+## v1.5.19（2026-12-03）
+
+- 修复热加载/升级后旧代码常驻：detect_alive / guard_alive 只校验 cmdline，脚本被替换后旧进程仍被判为存活，新逻辑（如 v1.5.18 的互保）要等进程自然退出才生效。
+- 现在两者都比对脚本 mtime 与进程启动时间，脚本更新即强制重启。
+
+## v1.5.18（2026-12-03）
+
+- 补上守护进程的反向看护：此前只有 guard 看 detect/刷新循环，guard 自身被杀后无人补位；REFRESH_INTERVAL 默认 3600s，最长空窗一小时。
+- 现在 detect.sh 每轮（60s）检查 guard 存活，失活即拉起重启，形成 guard ↔ detect 互保。
+
+## v1.5.17（2026-12-03）
+
+- 修复热加载后守护进程不再自动补位：service.sh 在 CCB_NO_LOOP=1 时把整个守护分支跳过，热加载替换文件并收掉旧 guard 后无人重启，模块失去自愈能力。现在单次模式也会在 guard 失活时补启动，只是跳过全局 kill_strays 以免误伤。
+- config.conf 换行统一为 LF（此前 PowerShell 写入带 CRLF，靠读取端兼容）。
+
+## v1.5.16（2026-12-03）
+
+- 纠正 v1.5.13 误把 7 个用户业务 IP 写进静态表：111.206.136.124（smartcard）、111.206.136.158（api-cn.cdo 云盘）、111.206.137.188（album-cn01a 相册）、122.13.156.141（i-cn01a.ocloud）、101.69.129.199 / 112.84.130.72 / 112.84.130.103（static-common.heytapdownload 静态资源）。
+- 实测确认被封后已移除，云盘、相册、静态资源恢复可用；云控类 IP 保持不变。
+
+## v1.5.15（2026-12-03）
+
+- 修复 esolve() 取 
+slookup 输出的最后一个字段，遇到带 PTR 的 CNAME 结果时会把 c2-*.compute.amazonaws.com 这类主机名当 IP 收进动态缓存（v1.5.14 已改取首个地址字段并加 IPv4 校验）。
+- sticky 缓存载入时补一道 IPv4 格式校验，ccb-dyn 里的历史脏行在本轮重写时自动剔除，不再透传给 iptables。
+- 检测口径恢复一致：出站规则数与 ccb-ips 条目数对齐。
+
+## v1.5.14（2026-12-03）
+
+- 修复 esolve() 会把 CNAME 链末端的 AWS 主机名当作解析结果写入 IP 表：iptables -d <主机名> 会自行发起 DNS 查询，既拖慢重建又可能写入非预期地址，同时导致 ccb-ips 行数与实际规则数不一致。
+- 现在 esolve() 只输出合法 IPv4，nslookup 与 ping 两条通路都加了格式校验。
+- 检测口径恢复一致：出站规则数 ≥ ccb-ips 条目数。
+
+## v1.5.13（2026-12-03）
+
+- 云控拦截清单全量扩充：动态域名 10 → 64，静态 IP 23 → 72。
+- 新增覆盖 ColorOS 日志上报（log-eap、moa-upload-online）、行为追踪（mdp-usertrace、uc-track、report.uc、stat.browser）、云配置分发（conf-cn.dc、obus-config/dctech/jssdk）、推送通道（httpdns.push、device-ups、userprofile.push、dcintl.push）、广告数据（ads/adx/uapi/b1-data/stg-data/sms/ck/bdapi/adsfs）与安全扫描（virusinfo-cloudscan、omes-sec）。
+- 新增覆盖此前完全没有规则的网段：157.148.79.x、157.255.139.x、61.149.9.x、111.206.136.x 剩余地址。
+- `DYNAMIC_MAX` 24 → 240，否则新增域名解析出的地址会被上限截断。
+- 相册（album）、云盘（cdo）、游戏（game）、主题（theme）、天气、应用商店等用户业务域不入表，避免误伤。
+
+## v1.5.12（2026-12-02）
+
+- `state.sh` 移除 WebUI 未消费的 `KEYS`、`LOG` 两个键，状态输出收敛为 14 项，与页面展示一一对应。
+
+## v1.5.11（2026-12-02）
+
+- DoH 状态补齐第三态「不适用」：当 v6 关闭、DoH 关闭或设备无 IPv6 默认路由时，告警状态复位为 `na`，不再沿用历史 `down`/`up` 造成误报。
+- 健康摘要仅在 DoH 真正可用时才把「全部域名解析失败」判为异常；不具备条件时自动清理历史告警。
+- WebUI「DoH 解析」新增「不适用（无 IPv6）」显示。
+- `state.sh` 的 `DOH` 键空值归一为 `normal`。
+
+## v1.5.10（2026-12-02）
+
+- 修正 IPv6 判定：`have6` 现在要求设备真有 v6 出口（存在默认路由），不再只看 `ip6tables` 是否可执行。原先只要命令在就每轮向 DoH 查 AAAA，而本机只分到 global 地址、没有默认路由，导致每次查询必然双重失败，一天内误报 6 次“DoH 全失败”。无 v6 出口时直接跳过查询，也不再产生告警噪音；网络切回有 v6 后下一轮自动恢复。
+
+## v1.5.9（2026-12-01）
+
+- WebUI 补两项状态：`DoH 解析`（正常 / 整体失效 / 已恢复）和 `配置 uid`（与包表一致 / 缺某 uid）。这两项此前只写日志，页面看不到，DoH 整条通路挂掉或按 uid 的规则空转时页面仍显示一切正常。
+- 删除 `customize.sh` 里从未被调用的 `ipw()`：安装阶段不做 iptables 操作，这个重试封装是从运行脚本复制过来的残留。
+
+## v1.5.8（2026-12-01）
+
+- 新增开机健康摘要：启动后在日志里输出一条自检结论，涵盖 iptables 后端类型、出站规则数、OUTPUT/INPUT 跳转唯一性、按 uid 规则、IPv6 解析状态、DoH 是否整体失效、配置的 uid 是否在本机存在。全部正常时一行带过，有问题时直接点名异常项。原先只有一句“启动完成”，规则没下来也看不出来。
+- 日志轮转不再丢历史：超过上限时先把最近一份归档到 `ccb.log.1`，当前日志再收敛。总量仍受控（最多两份、合计不超过 2×上限），但上一代内容完整可查。原先超限直接截断，只剩最后几十行。
+- 增加 iptables 后端探测：启动时确认 iptables 真的能读写（并记录是 nf_tables 还是 legacy）。Android 新版本可能把兼容层裁掉或后端异常，那时所有规则都会静默失败，现在会明确记一条“iptables 不可用”并计入自检异常。
+
+## v1.5.7（2026-12-01）
+
+- 守护间隔 300 秒改为 60 秒：链被清掉后原先最长要 10 分钟（300 秒 × 连续 2 次确认）才重建，这段时间云控是完全通的。改成 60 秒后最长 2 分钟。代价是检查频次提高 5 倍，而单次检查只是几条 `iptables -S` 加进程比对，开销可以忽略。
+- 补 DoH 整体失效告警：单域名失败已经静默，但如果是 DoH 通路本身挂了，日志会一片安静、看起来像“还是没有 AAAA”。现在一轮里所有域名都解析失败时记一条，恢复时再记一条，只在状态翻转时写，不刷屏。
+- 补 uid 存在性告警：`BLOCK_UIDS` 的默认 10102 是推断值，换 ColorOS 版本或机型可能对不上，对不上时按 uid 断网会静默空转。现在每轮查一次包表，配置的 uid 不在本机时记一条；规则照建不误删，避免反而放开流量。
+
+## v1.5.6（2026-12-01）
+
+- 修快照循环换不掉：认领旧循环只看命令行有没有 `ccb-snap-loop` 这个标记，而从 v1.5.0 起每版循环都带同一标记，于是循环体改了也永远被认作“新版在跑”，只能重启或手动 kill 才换得掉。v1.5.5 加的息屏降频就是这样没上机（实测热加载后 pid 未变、命令行仍是 `sleep 5`）。
+- 改为内容指纹：构建时按 `service.sh` 全文算 sha256 取前 8 位写进脚本，循环标记变成 `ccb-snap-loop-<指纹>`；认领时比对指纹，不符就 kill 换新并记一条“内容已过期”。指纹跟正文绑定，不靠人工记版本号，以后改循环体自动生效。
+
+## v1.5.5（2026-12-01）
+
+- 修日志噪音：IPv6 的 AAAA 查询失败原来每轮每个域名写一条，实测 5 小时 42 分里 65 条“失败”全是这一类，而配置里 10 个域名目前一个 AAAA 都没有，等于纯噪音。128 KB 的日志容量会被它吃满、把真正的异常挤掉。改为同一域名只在首次失败时记一条，之后静默，等它能解析出 AAAA 时再记一条恢复；状态表 `/data/adb/ccb-v6-fails`，卸载时清理。
+- WebUI 快照循环按屏幕状态调频：亮屏保持 5 秒一次，息屏退到 30 秒一次。判据是读 `/sys/class/backlight/panel0-backlight/brightness`，读不到就退回 5 秒（旧机型无该节点时行为不变）。
+
 ## v1.5.4（2026-12-01）
 
 - 修位次判定：开机后系统会重排 OUTPUT 链一次，`ccb_out` 会被挤到 `ADGUARD_OUT` 之前。起初打算让守护持续把 `ccb_out` 拉回 AdGuard 之后，实测发现 AdGuard 自己会周期性把 `ADGUARD_OUT` 重新追加到链尾，任何“紧跟其后”的插入都会被下一次重排推翻，追赶只会变成每 5 分钟一次的无意义重建。改为只校验“存在且唯一”，位次不再跟随：`ccb_out` 只对特定云控 IP 做 REJECT，不做全量 ACCEPT/DROP，不会截断其他模块流量。
@@ -260,7 +417,7 @@
 
 ## v1.2.1（2026-11-29）
 
-- 新增 `ccb-guard.sh` 守护：每 `GUARD_INTERVAL`（默认 300）秒检查 `ccb_out`/`ccb_in` 链与 OUTPUT/INPUT 跳转、刷新循环、侦察进程；连续 `GUARD_FAILS`（默认 2）次异常才调用 `service.sh` 重建，不重启手机。
+- 新增 `ccb-guard.sh` 守护：每 `GUARD_INTERVAL`（默认 60）秒检查 `ccb_out`/`ccb_in` 链与 OUTPUT/INPUT 跳转、刷新循环、侦察进程；连续 `GUARD_FAILS`（默认 2）次异常才调用 `service.sh` 重建，不重启手机。
 - 进程存活判定读 `/proc/<pid>/cmdline` 比对脚本名，避免 pid 复用误判；模块目录消失或 `GUARD_ENABLE=0` 时自行退出。
 - `config.conf` 新增第 8 节：`GUARD_ENABLE` / `GUARD_INTERVAL` / `GUARD_FAILS`。
 - `service.sh` 启动守护；`uninstall.sh` 停守护并清理；`action.sh` 显示守护状态。

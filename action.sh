@@ -45,6 +45,18 @@ key_wait() {
   esac
   return 4
 }
+
+# 按键结果的唯一出口：四个返回码在「音量键快捷」和「状态页尾部」两处原本各写一遍，
+# 改一处忘另一处就会两边行为不一致（例如一边跳转、一边只说自动化跳过）。
+do_jump() {
+  case "$1" in
+    0) am start -a android.intent.action.VIEW -d "$JUMP_URL" >/dev/null 2>&1 \
+         && echo "${2}已打开：$JUMP_URL" || echo "${2}打开失败：可以手动访问 $JUMP_URL" ;;
+    1) echo "${2}已取消跳转。链接：$JUMP_URL" ;;
+    3) echo "${2}自动化模式（CCB_NO_KEY），不打开浏览器。链接：$JUMP_URL" ;;
+    *) echo "${2}getevent 不可用，按键识别不了。链接：$JUMP_URL" ;;
+  esac
+}
 case "$1" in
   repo|github|home)
     am start -a android.intent.action.VIEW -d "$REPO_URL" >/dev/null 2>&1       || echo "打开失败：可以手动访问 $REPO_URL"
@@ -64,13 +76,8 @@ case "$1" in
     echo "  音量- ：只打印链接，不跳转"
     keys_on || { echo "  开关已关闭（ST_KEYS=0，config.conf 改成 1 可开）"; echo "  链接：$JUMP_URL"; exit 0; }
     echo "  等待按键中（ST_KEYS=0 可关闭此入口）"
-    key_wait; _r=$?
-    case "$_r" in
-      0) am start -a android.intent.action.VIEW -d "$JUMP_URL" >/dev/null 2>&1            && echo "已打开：$JUMP_URL"            || echo "打开失败：可以手动访问 $JUMP_URL" ;;
-      1) echo "已取消跳转。链接：$JUMP_URL" ;;
-      3) echo "已跳过按键等待（自动化模式 CCB_NO_KEY）。链接：$JUMP_URL" ;;
-      *) echo "getevent 不可用，按键识别不了。链接：$JUMP_URL" ;;
-    esac
+    key_wait
+    do_jump "$?" "  "
     exit 0 ;;
 esac
 
@@ -143,15 +150,9 @@ echo "  $REPO_URL"
 if [ "$(promo_state)" = 1 ]; then
   if keys_on; then
     echo "  跳转入口：音量键（音量+ 打开 $JUMP_URL / 音量- 不跳；ST_KEYS=0 关闭）"
-    key_wait; _r=$?
-    case "$_r" in
-      0) am start -a android.intent.action.VIEW -d "$JUMP_URL" >/dev/null 2>&1            && echo "  已打开（音量+）：$JUMP_URL"
-         exit 0 ;;
-      1) echo "  已取消跳转（音量-）。链接：$JUMP_URL"
-         exit 0 ;;
-      3) echo "  自动化模式（CCB_NO_KEY）：不打开浏览器。链接：$JUMP_URL"
-         exit 0 ;;
-    esac
+    key_wait
+    do_jump "$?" "  "
+    exit 0
   fi
   am start -a android.intent.action.VIEW -d "$REPO_URL" >/dev/null 2>&1
   echo "  已打开主页（ST_KEYS=0 或 getevent 不可用；sh action.sh promo off 关闭跳转）"

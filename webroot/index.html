@@ -44,6 +44,9 @@
     <div class="item"><span>v6 出站</span><b id="v6">—</b></div>
     <div class="item"><span>uid 断网</span><b id="uidr">—</b></div>
     <div class="item"><span>动态表</span><b id="dyn">—</b></div>
+  <div class="item"><span>DoH 解析</span><b id="doh">—</b></div>
+  <div class="item"><span>配置 uid</span><b id="uidm">—</b></div>
+  <div class="item"><span>包名断网</span><b id="pkgm">—</b></div>
     <div class="item"><span>更新于</span><b id="upd" style="font-size:12px">—</b></div>
   </div>
 
@@ -347,6 +350,13 @@ async function refresh() {
     setT('v6', (o.V6 || '0') + ' 条', Number(o.V6) > 0);
     setT('uidr', (o.UIDR || '0') + ' 条', Number(o.UIDR) > 0);
     setT('dyn', (o.DYN || '0') + ' 条');
+  setT('doh', o.DOH === 'down' ? '整体失效' : (o.DOH === 'up' ? '已恢复' : (o.DOH === 'na' ? '不适用（无 IPv6）' : '正常')), o.DOH !== 'down');
+  var um = (o.UIDM || '').trim();
+  setT('uidm', um ? '缺 ' + um : '与包表一致', !um);
+  var pr = (o.PKGR || '').trim(), pm = (o.PKGM || '').trim();
+  if (pm) setT('pkgm', '缺 ' + pm, false);
+  else if (pr) setT('pkgm', pr, true);
+  else setT('pkgm', '未配置', undefined);
     setT('upd', (o.UPD || '—').replace(/^\d{4}-\d{2}-\d{2} /, ''), undefined);
     setT('loop', o.LOOP ? '运行中 ' + o.LOOP : '未运行', !!o.LOOP);
     setT('det', o.DET ? '运行中 ' + o.DET : '未运行', !!o.DET);

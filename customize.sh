@@ -1,7 +1,4 @@
 #!/system/bin/sh
-# v1.2.12：xtables 锁被别的模块（如 AGH）占住时，单次 -w 5 等不到就重试一次
-ipw() { c=$1; shift; "$c" -w 5 "$@" 2>/dev/null; rc=$?; if [ "$rc" = 4 ]; then sleep 1; "$c" -w 5 "$@" 2>/dev/null; rc=$?; fi; return $rc; }
-
 # Magisk 安装阶段
 v=$(grep -E "^version=" "$MODPATH/module.prop" 2>/dev/null | cut -d= -f2)
 ui_print "- 模块：ColorOS 远程风控机制研究 ${v:-unknown}"

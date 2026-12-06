@@ -55,8 +55,11 @@ EXTRA=/data/adb/ccb-extra
 EXTRA_T=/data/adb/ccb-extra.ts
 PLIST=/data/adb/ccb-promote.tmp
 DPID=/data/local/tmp/ccb-detect.pid
+GPID=/data/local/tmp/ccb-sentinel.pid
 UIDC=/data/adb/ccb-detect-uids
-WATCH=/data/adb/ccb-watch.tmp
+# v1.5.21：这是必留的监视清单，不是临时文件，改名去掉 .tmp（检测项按 *.tmp 判残留，长期误报）。
+rm -f /data/adb/ccb-watch.tmp 2>/dev/null
+WATCH=/data/adb/ccb-watch
 OBS=/data/adb/ccb-detect.obs
 RAW=/data/adb/ccb-detect.raw
 CTR=/data/adb/ccb-detect.ctr
@@ -114,7 +117,7 @@ watch_uids() {
   if [ ! -s "$UIDC" ] || [ $((now - mt)) -gt 3600 ] 2>/dev/null; then
     : > "$UIDC"
     for p in $DETECT_PKGS; do
-      puid=$(pm list packages -U "$p" 2>/dev/null | awk '{print $2}' | cut -d: -f2 | head -1)
+      puid=$(pkg_uid_of "$p")
       [ -n "$puid" ] && echo "$puid" >> "$UIDC"
     done
   fi
@@ -135,14 +138,20 @@ watch_uids() {
   sort -u "$WATCH" -o "$WATCH"
 }
 
+# 包名 → uid，读权威包表。pm list packages -U 对 platform 共享 uid 的包（如
+# com.coloros.regservice）根本不列出，用它查会得到一个空 uid，那个包的流量就永远采不到。
+pkg_uid_of() {
+  awk -v p="$1" '$1 == p {print $2; exit}' /data/system/packages.list 2>/dev/null
+}
+
 pkg_of_uid() {
-  awk -v u="$1" '$2 == "uid:"u {print $1; exit}' /data/adb/ccb-pkgmap 2>/dev/null
+  awk -v u="$1" '$2 == u {print $1; exit}' /data/system/packages.list 2>/dev/null
 }
 
 build_pkgmap() {
-  # 先留下上一轮的包表，再重建本轮；两轮比对才能看出「新出现的包」
+  # 先留上一轮的包表，再重建本轮，两轮比对才能看出「新出现的包」
   if [ -s "$PKMAP" ]; then cp "$PKMAP" "$PNEW" 2>/dev/null; fi
-  pm list packages -U 2>/dev/null | sed 's/^package://' | awk '{print $1" "$2}' > "$PKMAP" 2>/dev/null
+  awk '{print $1" "$2}' /data/system/packages.list 2>/dev/null > "$PKMAP" 2>/dev/null
 }
 
 # 新包：本轮有、上一轮没有的包，记进观察表并加入监视名单
@@ -244,7 +253,8 @@ scan() {
 
 ensure_chain() {
   ipw iptables -n -L ccb_detect >/dev/null 2>&1 || ipw iptables -N ccb_detect 2>/dev/null
-  jump_unique iptables ccb_out ccb_detect A
+  # v1.5.23：插到链首，否则排在 REJECT 之后，被拦目标根本进不了计数链
+  jump_unique iptables ccb_out ccb_detect I
   if [ "$(v6on)" = y ]; then
     ipw ip6tables -n -L ccb6_detect >/dev/null 2>&1 || ipw ip6tables -N ccb6_detect 2>/dev/null
     jump_unique ip6tables ccb6_out ccb6_detect A
@@ -424,6 +434,21 @@ touch_extra() {
   mv "$EXTRA_T.n" "$EXTRA_T" 2>/dev/null
 }
 
+# v1.5.18：detect 与 guard 互保。guard 每 GUARD_INTERVAL 看 detect/刷新循环是否失活并重建；
+# 这里反向看 guard。否则 guard 被杀后，最长要等 REFRESH_INTERVAL（默认 3600s）才有人补位，
+# 这段时间模块没有任何自愈能力。
+guard_keepalive() {
+  p=$(cat "$GPID" 2>/dev/null)
+  if [ -n "$p" ] && kill -0 "$p" 2>/dev/null && tr '\0' ' ' < "/proc/$p/cmdline" 2>/dev/null | grep -q 'ccb-guard\.sh'; then
+    return 0
+  fi
+  [ -n "$p" ] && kill -9 "$p" 2>/dev/null
+  : > "$GPID"
+  setsid sh "$MODDIR/ccb-guard.sh" >/dev/null 2>&1 &
+  sleep 1
+  echo "$(date '+%F %T') [detect] 守护进程失活，已补启动 pid=$(cat "$GPID" 2>/dev/null)" >> "$LOG"
+}
+
 while :; do
   load_cfg
   [ "${DETECT_ENABLE:-0}" = 1 ] || exit 0
@@ -451,6 +476,7 @@ while :; do
   touch_extra
   auto_promote
   rm -rf "$LOCKD"
+  guard_keepalive
   [ "${DETECT_ONESHOT:-0}" = 1 ] && exit 0
   sleep "$(cfg_num "${DETECT_INTERVAL:-60}" 60 30)"
 done

@@ -4,46 +4,37 @@
 umask 022
 # v1.2.12：xtables 锁被别的模块（如 AGH）占住时，单次 -w 5 等不到就重试一次
 ipw() { c=$1; shift; "$c" -w 5 "$@" 2>/dev/null; rc=$?; if [ "$rc" = 4 ]; then sleep 1; "$c" -w 5 "$@" 2>/dev/null; rc=$?; fi; return $rc; }
-# jump_unique: 跳转只留一条（锁忙 rc=4 时不动，避免重复堆积）
+# 确保 src 链里只有一条 "-j dst"，并把它放到位次 pos。
+# pos=I 插到最前；ADG 排在 ADGUARD_OUT 之后（无该链则追加）；A 追加即可。
+# 位次统一按「规则序号」：-S 首行是 -P 策略行，行号减 1 才是序号。
+# 旧写法插入用 -S 行号、校验用「行号+1」，两套坐标不一致，ADG 模式下每轮都判位置错、
+# 删了重插，规则表因此反复抖动。
 jump_unique() {
-  cmd=$1; src=$2; dst=$3; pos=${4:-A}; n=0
-  while [ "$("$cmd" -w 5 -S "$src" 2>/dev/null | grep -cxF -- "-A $src -j $dst")" -gt 1 ] && [ "$n" -lt 100 ]; do
-    "$cmd" -w 5 -D "$src" -j "$dst" 2>/dev/null || break
-    n=$((n + 1))
+  cmd=$1; src=$2; dst=$3; pos=${4:-A}
+  i=0
+  while [ "$("$cmd" -w 5 -S "$src" 2>/dev/null | grep -cxF -- "-A $src -j $dst")" -gt 1 ] && [ "$i" -lt 100 ]; do
+    "$cmd" -w 5 -D "$src" -j "$dst" 2>/dev/null || return 1
+    i=$((i + 1))
   done
-  "$cmd" -w 5 -C "$src" -j "$dst" 2>/dev/null; rc=$?
-  if [ "$rc" = 0 ] && [ "$pos" = ADG ]; then
-    # v1.5.1：已存在但可能还赖在旧的首位，位置不对就删掉重插（-S 行号 = 规则序号 + 1）
-    ln=$("$cmd" -w 5 -S "$src" 2>/dev/null | grep -n -xF -- "-A $src -j ADGUARD_OUT" | head -1 | cut -d: -f1)
-    case "$ln" in ''|*[!0-9]*) ln=0 ;; esac
-    if [ "$ln" -gt 0 ]; then
-      cur=$("$cmd" -w 5 -S "$src" 2>/dev/null | grep -n -xF -- "-A $src -j $dst" | head -1 | cut -d: -f1)
-      case "$cur" in ''|*[!0-9]*) cur=0 ;; esac
-      [ "$cur" = "$((ln + 1))" ] && return 0
-      "$cmd" -w 5 -D "$src" -j "$dst" 2>/dev/null || return 1
-      rc=1
-    else
-      return 0
-    fi
-  fi
-  [ "$rc" = 0 ] && return 0
-  [ "$rc" = 4 ] && return 4
+  want=0
   case "$pos" in
-    I) "$cmd" -w 5 -I "$src" 1 -j "$dst" 2>/dev/null ;;
+    I) want=1 ;;
     ADG)
-      # v1.5.1：给 AdGuard / 加速类模块让路，不抢规则位——插到 ADGUARD_OUT 跳转之后；
-      # 没有该链（或查不到）就追加到链尾，宁可排后面也不占别人的位。
-      # 注意 -S 第一行是 -P 策略行，所以 grep -n 的行号正好等于 -I 需要的位置。
-      ln=$("$cmd" -w 5 -S "$src" 2>/dev/null | grep -n -xF -- "-A $src -j ADGUARD_OUT" | head -1 | cut -d: -f1)
-      case "$ln" in ''|*[!0-9]*) ln=0 ;; esac
-      if [ "$ln" -gt 0 ]; then
-        "$cmd" -w 5 -I "$src" "$ln" -j "$dst" 2>/dev/null || "$cmd" -w 5 -A "$src" -j "$dst" 2>/dev/null
-      else
-        "$cmd" -w 5 -A "$src" -j "$dst" 2>/dev/null
-      fi
+      ln=$("$cmd" -w 5 -S "$src" 2>/dev/null | grep -nxF -- "-A $src -j ADGUARD_OUT" | head -1 | cut -d: -f1)
+      case "$ln" in ''|*[!0-9]*) want=0 ;; *) want=$ln ;; esac
       ;;
-    *) "$cmd" -w 5 -A "$src" -j "$dst" 2>/dev/null ;;
   esac
+  cur=$("$cmd" -w 5 -S "$src" 2>/dev/null | grep -nxF -- "-A $src -j $dst" | head -1 | cut -d: -f1)
+  case "$cur" in ''|*[!0-9]*) cur=0 ;; esac
+  if [ "$cur" -gt 0 ]; then
+    [ "$want" -eq 0 ] && return 0
+    [ "$((cur - 1))" = "$want" ] && return 0
+    "$cmd" -w 5 -D "$src" -j "$dst" 2>/dev/null || return 1
+  fi
+  if [ "$want" -gt 0 ]; then
+    "$cmd" -w 5 -I "$src" "$want" -j "$dst" 2>/dev/null && return 0
+  fi
+  "$cmd" -w 5 -A "$src" -j "$dst" 2>/dev/null
 }
 
 # coloros-cloud-block 启动脚本：建链、灌规则、起自动刷新、侦察与守护（v1.2.12）
@@ -67,6 +58,12 @@ VPID=/data/local/tmp/ccb-volkey.pid
 STAT=/data/adb/ccb-status
 PIDF=/data/local/tmp/ccb-refresh.pid
 BBNS=/data/adb/magisk/busybox
+V6ALARM=/data/adb/ccb-v6-alarm
+UIDMISS=/data/adb/ccb-uid-miss
+PKGMISS=/data/adb/ccb-pkg-miss
+PKGRES=/data/adb/ccb-pkg-res
+ALLOWU=/data/adb/ccb-allow-uids
+ALLOWI=/data/adb/ccb-allow-ips
 
 CO=ccb_out
 CI=ccb_in
@@ -84,13 +81,17 @@ cfg_num() { v=$1; d=$2; m=$3
   echo "$v"
 }
 
-# 日志轮转：先按 300 行，再按 50 行，最后按字节硬截断 LOG_MAX
+# 日志轮转：超限时不再把旧内容直接销毁，而是先把最近 LOG_MAX 字节归档到 $LOG.1（覆盖上一代），
+# 当前日志再按 300 行 / 50 行 / 字节收敛。任何时刻最多两份、总量不超过 2×LOG_MAX，
+# 但上一代历史完整可查——原先超限就直接 tail 掉，出问题回看只剩最后几十行。
 rot() {
   [ -f "$LOG" ] || return 0
   max=$(cfg_num "${LOG_MAX:-131072}" 131072 4096)
   sz=$(wc -c < "$LOG" 2>/dev/null)
   [ -z "$sz" ] && return 0
   [ "$sz" -le "$max" ] 2>/dev/null && return 0
+  tail -c "$max" "$LOG" > "$LOG.1.t" 2>/dev/null && mv -f "$LOG.1.t" "$LOG.1" 2>/dev/null
+  chmod 644 "$LOG.1" 2>/dev/null
   tail -n 300 "$LOG" > "$LOG.t" 2>/dev/null && mv "$LOG.t" "$LOG"
   sz=$(wc -c < "$LOG" 2>/dev/null); sz=${sz:-0}
   if [ "$sz" -gt "$max" ] 2>/dev/null; then
@@ -118,14 +119,33 @@ load_cfg
 
 # 解析域名：优先用 Magisk busybox 的 nslookup 取全部 A/AAAA 记录
 # （一个域名常有 4~5 条 A 记录，只用 ping 只会拿到一条，其余记录照样能连通）
+# v1.5.14：nslookup 遇到 CNAME 链（如 *.coloros.com → AWS 主机名）时可能吐回主机名而非 IP，
+# 而 iptables -d <主机名> 会自己去解析，既白等又可能写入非预期地址。这里只放行合法 IPv4。
 resolve() {
   h=$1
   if [ -x "$BBNS" ]; then
     r=$("$BBNS" nslookup "$h" 127.0.0.1 2>/dev/null | awk '/^Name:/{f=1} f && /^Address [0-9]+:/{print $NF}')
     [ -z "$r" ] && r=$("$BBNS" nslookup "$h" 2>/dev/null | awk '/^Name:/{f=1} f && /^Address [0-9]+:/{print $NF}')
-    [ -n "$r" ] && { echo "$r"; return 0; }
+    if [ -n "$r" ]; then
+      r=$(echo "$r" | awk '/^[0-9]+\.[0-9]+\.[0-9]+\.[0-9]+$/')
+      [ -n "$r" ] && { echo "$r"; return 0; }
+    fi
   fi
-  ping -c 1 -W 2 "$h" 2>/dev/null | awk 'NR==1{gsub(/[()]/,"",$3); if ($3 ~ /^[0-9a-fA-F:.]+$/) print $3}'
+  r=$(ping -c 1 -W 2 "$h" 2>/dev/null | awk 'NR==1{gsub(/[()]/,"",$3); if ($3 ~ /^[0-9]+\.[0-9]+\.[0-9]+\.[0-9]+$/) print $3}')
+  [ -n "$r" ] && { echo "$r"; return 0; }
+  # v1.5.20：本地 DNS 被 dns-filter 等模块劫持后，nslookup/ping 都拿不到 A 记录，
+  # 动态域名层会整体失效（实测 64 个域名只解析出个位数，全靠静态表兜底）。
+  # 这里用 DoH 直取 A 记录补上；连续失败 5 次就放弃本轮，避免断网时每域名空等超时。
+  [ "${IPV4_DOH:-1}" = 1 ] || return 0
+  [ "${doh_fail:-0}" -ge 5 ] && return 0
+  u="${IPV4_DOH_URL:-https://dns.alidns.com/resolve}?name=$h&type=A"
+  if doh_get "$u"; then
+    doh_fail=0
+    grep -o '"type":1,"data":"[0-9.]*"' "$DOH" 2>/dev/null | sed 's/.*"data":"\(.*\)"/\1/' | awk '/^[0-9]+\.[0-9]+\.[0-9]+\.[0-9]+$/'
+    rm -f "$DOH"
+  else
+    doh_fail=$(( ${doh_fail:-0} + 1 ))
+  fi
 }
 
 # 域名的 AAAA 记录（v1.2.9）：Magisk busybox 的 nslookup 只回 A 记录，本机 ping6 又解析不了域名，
@@ -145,16 +165,19 @@ doh_get() {
 
 resolve6() {
   h=$1
-  [ "$IPV6_ENABLE" = 1 ] || return 0
-  [ "$IPV6_DOH" = 1 ] || return 0
+  [ "$IPV6_ENABLE" = 1 ] && [ "$IPV6_DOH" = 1 ] || return 0
   have6 || return 0
-  u="${IPV6_DOH_URL:-https://dns.alidns.com/resolve}?name=$h&type=AAAA"
-  if ! doh_get "$u"; then
-    u="${IPV6_DOH_FALLBACK:-https://doh.pub/dns-query}?name=$h&type=AAAA"
-    if ! doh_get "$u"; then
-      log "[v6] $h 的 AAAA 查询失败（DoH 两家都没回）"
-      return 0
+  [ "$v6_abort" = y ] && return 0
+  if doh_get "${IPV6_DOH_URL:-https://dns.alidns.com/resolve}?name=$h&type=AAAA" \
+     || doh_get "${IPV6_DOH_FALLBACK:-https://doh.pub/dns-query}?name=$h&type=AAAA"; then
+    v6_chain=0
+  else
+    v6_chain=$((v6_chain + 1))
+    if [ "$v6_chain" -ge "$V6_DOH_BREAK" ]; then
+      v6_abort=y
+      log "[v6] 连续 $v6_chain 个域名两家 DoH 都没回，本轮跳过剩余 AAAA 查询"
     fi
+    return 0
   fi
   tr -d ' \n' < "$DOH" 2>/dev/null | grep -o '"type":28,"data":"[^"]*"' | cut -d'"' -f6
   rm -f "$DOH"
@@ -162,7 +185,19 @@ resolve6() {
 
 is_v4() { echo "$1" | grep -Eq '^[0-9]+[.][0-9]+[.][0-9]+[.][0-9]+/?[0-9]*$'; }
 is_v6() { case "$1" in *:*) return 0 ;; *) return 1 ;; esac; }
-have6() { command -v ip6tables >/dev/null 2>&1; }
+# 除 ip6tables 可用外，还要求设备真有 v6 出口（存在默认路由）。
+# 只分到 global 地址却没有默认路由时（运营商给了地址但不通），DoH 查 AAAA 必然全失败，
+# 每轮都会记一条“DoH 全失败”，既做无意义请求又刷噪音告警。
+# v1.5.24：Android 走策略路由，default 都在各网络表（wlan0 / rmnet_data*），主表为空。
+# 旧写法只查主表，必然判成「没有 v6 出口」，整条 v6 拦截链不建规则，
+# 走 IPv6 的云控服务全部漏网（实测华为应用市场即通过 2408:... 直连）。
+# 改为逐表查 default，并排除 unreachable/prohibit/blackhole 与 dummy 接口。
+have6() {
+  command -v ip6tables >/dev/null 2>&1 || return 1
+  ip -6 addr show 2>/dev/null | grep -q "inet6.*scope global" || return 1
+  ip -6 route show table all 2>/dev/null | grep default \
+    | grep -vE "unreachable|prohibit|blackhole|dev dummy" | grep -q .
+}
 
 # 回环、私有、保留、链路本地地址一律不进规则（域名被 DNS 屏蔽后常解析成 127.0.0.1）
 skip_ip() {
@@ -219,6 +254,7 @@ ensure_chains() {
 # 汇总候选 IP（静态 + 本轮动态解析 + 上一轮动态缓存）并排序去重
 collect_ips() {
   : > "$IPF"
+  doh_fail=0
   for ip in $STATIC_IPS; do
     [ -z "$ip" ] && continue
     skip_ip "$ip" && continue
@@ -235,14 +271,36 @@ collect_ips() {
   fi
   : > "$DYN_CUR"
   if [ "$DYNAMIC_ENABLE" = 1 ]; then
+    v6ok=n
+    [ "$IPV6_ENABLE" = 1 ] && [ "$IPV6_DOH" = 1 ] && have6 && v6ok=y
+    v6_try=0; v6_chain=0; v6_abort=n
+    # 不具备 DoH 条件时把告警复位为 na，避免历史 down/up 状态永久残留
+    [ "$v6ok" = y ] || echo na > "$V6ALARM" 2>/dev/null
     for h in $DYNAMIC_DOMAINS; do
       for ip in $(resolve "$h"); do
         skip_ip "$ip" || echo "$ip" >> "$DYN_CUR"
       done
-      for ip in $(resolve6 "$h"); do
-        skip_ip "$ip" || echo "$ip" >> "$DYN_CUR"
-      done
+      if [ "$v6ok" = y ]; then
+        v6_try=$((v6_try + 1))
+        for ip in $(resolve6 "$h"); do
+          skip_ip "$ip" || echo "$ip" >> "$DYN_CUR"
+        done
+      fi
     done
+    # DoH 整体不可用的唯一判据是本轮触发了熔断：单域名查不到 AAAA 是常态（配置里的域名
+    # 多数没有 AAAA 记录），不能据此告警，否则每轮都会误报 down。
+    if [ "$v6_try" -gt 0 ]; then
+      v6st=$(cat "$V6ALARM" 2>/dev/null)
+      if [ "$v6_abort" = y ]; then
+        if [ "$v6st" != down ]; then
+          echo down > "$V6ALARM" 2>/dev/null; chmod 644 "$V6ALARM" 2>/dev/null
+          log "[v6] DoH 整体不可用：连续 $v6_chain 个域名两家都没响应"
+        fi
+      elif [ "$v6st" = down ]; then
+        echo up > "$V6ALARM" 2>/dev/null; chmod 644 "$V6ALARM" 2>/dev/null
+        log "[v6] DoH 已恢复"
+      fi
+    fi
   fi
   sort -u "$DYN_CUR" > "$DYN_CUR.u" 2>/dev/null && mv "$DYN_CUR.u" "$DYN_CUR"
   sticky=0
@@ -256,6 +314,9 @@ collect_ips() {
       if [ -f "$DYN" ]; then
         while read -r cip cts; do
           [ -z "$cip" ] && continue
+          # v1.5.15：历史缓存里可能混入 nslookup 的 PTR 主机名（如 ec2-*.amazonaws.com），
+          # 直接透传会让 iptables -d 去解析域名并拖慢重建。这里只认 IPv4。
+          case "$cip" in *[!0-9.]*|.*|*..*|*.) continue ;; esac
           if cut -d' ' -f1 "$DYN_CUR" | grep -qxF "$cip"; then
             echo "$cip $now" >> "$DYN_N"
           else
@@ -300,6 +361,138 @@ collect_ips() {
   sort -u "$IPF" > "$IPF.u" 2>/dev/null && mv "$IPF.u" "$IPF"
 }
 
+# 包名 → 当前 uid（v1.5.29）。
+# 读 /data/system/packages.list（权威包表，root 可读，格式「包名 uid ...」），
+# 不用 pm list packages -U：后者对 platform 共享 uid 的包会整条不列出。
+pkg_uid() {
+  awk -v p="$1" '$1 == p { print $2; exit }' /data/system/packages.list 2>/dev/null
+}
+
+# 按 uid 断网（v1.5.28 抽出函数，v1.5.29 增加包名来源）。
+# 拦截名单 = BLOCK_UIDS（写死 uid）+ BLOCK_PKGS（包名，每次刷新重新解析当前 uid），合并去重后下发。
+# 存在意义：uid 会随 App 重装、清数据、切换用户而变。只写 uid 时重装一次就变成「拦一个不存在的 uid」，
+# 真身被完全放行——实测默认输入法重装后 uid 从 10381 变 10388，模块静默失效却看不出报错。
+# 计数写全局 u / u6，供调用方记录。
+apply_uid_rules() {
+  u=0; u6=0
+  v6on=n
+  if [ "$IPV6_ENABLE" = 1 ] && have6; then v6on=y; fi
+
+  # 汇总最终拦截名单。统一在前面补空格，便于用 " $id " 做存在性匹配
+  _bu=" "
+  for id in $BLOCK_UIDS; do
+    case "$id" in ''|*[!0-9]*) continue ;; esac
+    _bu="$_bu$id "
+  done
+  _pmiss=""
+  _pres=""
+  for p in $BLOCK_PKGS; do
+    [ -z "$p" ] && continue
+    _pu=$(pkg_uid "$p")
+    case "$_pu" in
+      ''|*[!0-9]*) _pmiss="$_pmiss $p"; continue ;;
+    esac
+    _bu="$_bu$_pu "
+    _pres="$_pres$p=$_pu "
+  done
+  # 包名解析结果与失败清单，供 WebUI 与自检读取
+  printf '%s\n' "$_pres" > /data/adb/ccb-pkg-res 2>/dev/null
+  chmod 644 /data/adb/ccb-pkg-res 2>/dev/null
+  _pprev=$(cat /data/adb/ccb-pkg-miss 2>/dev/null)
+  if [ "$_pmiss" != "$_pprev" ]; then
+    echo "$_pmiss" > /data/adb/ccb-pkg-miss 2>/dev/null
+    chmod 644 /data/adb/ccb-pkg-miss 2>/dev/null
+    [ -n "$_pmiss" ] && log "[pkg] 配置的包名$_pmiss 在本机包表里不存在，断网规则不会生效"
+    [ -z "$_pmiss" ] && log "[pkg] 包名全部解析成功：$_pres"
+  fi
+
+  # 名单为空：摘跳转、清空并删链，避免上一版留下的规则继续断网
+  if [ "$_bu" = " " ]; then
+    ipw iptables -D $CO -j ccb_uid 2>/dev/null
+    ipw iptables -F ccb_uid 2>/dev/null; ipw iptables -X ccb_uid 2>/dev/null
+    ipw ip6tables -D $C6O -j ccb6_uid 2>/dev/null
+    ipw ip6tables -F ccb6_uid 2>/dev/null; ipw ip6tables -X ccb6_uid 2>/dev/null
+    return 0
+  fi
+
+  ipw iptables -n -L ccb_uid >/dev/null 2>&1 || ipw iptables -N ccb_uid 2>/dev/null
+  jump_unique iptables $CO ccb_uid I
+  ipw iptables -F ccb_uid 2>/dev/null
+  if [ "$v6on" = y ]; then
+    ipw ip6tables -n -L ccb6_uid >/dev/null 2>&1 || ipw ip6tables -N ccb6_uid 2>/dev/null
+    jump_unique ip6tables $C6O ccb6_uid I
+    ipw ip6tables -F ccb6_uid 2>/dev/null
+  fi
+  uidseen=" "
+  for id in $_bu; do
+    # uid 0 是 root/内核，永远不能拦（拦了 mihomo、模块自身、系统服务全断）；
+    # 同一 uid 重复出现时只下发一次，避免规则冗余和计数漂移。
+    [ "$id" = 0 ] && continue
+    case "$uidseen" in *" $id "*) continue ;; esac
+    uidseen="$uidseen$id "
+    ipw iptables -A ccb_uid -m owner --uid-owner "$id" $JT && u=$((u+1))
+    [ "$v6on" = y ] && ipw ip6tables -A ccb6_uid -m owner --uid-owner "$id" -j DROP 2>/dev/null && u6=$((u6+1))
+  done
+}
+
+# 首屏快速防护（v1.5.28）：开机后 collect_ips 要串行解析 66 个域名的 A 与 AAAA 记录，
+# 实测冷启动需要 90 秒左右才把规则灌进去，这段时间所有云控都在裸奔（实测 out=0 uid=0）。
+# 这里先用「静态 IP + 追加名单 + 上一轮动态缓存」把等效防护在 1~2 秒内建起来，
+# 随后 collect_ips 再完整解析并重建一次，两次之间只有毫秒级 flush 窗口。
+quick_guard() {
+  [ "${QUICK_GUARD:-1}" = 1 ] || return 0
+  : > "$IPF.qg"
+  for ip in $STATIC_IPS; do
+    [ -z "$ip" ] && continue
+    skip_ip "$ip" && continue
+    echo "$ip" >> "$IPF.qg"
+  done
+  if [ -f "$EXTRA" ]; then
+    while read -r ip; do
+      [ -z "$ip" ] && continue
+      skip_ip "$ip" && continue
+      echo "$ip" >> "$IPF.qg"
+    done < "$EXTRA"
+  fi
+  # 上一轮动态缓存（DYN 每行 ip 时间戳）：只取 v4，v6 靠下一轮完整解析补
+  if [ -f "$DYN" ]; then
+    while read -r cip cts; do
+      [ -z "$cip" ] && continue
+      case "$cip" in *[!0-9.]*|.*|*..*|*.) continue ;; esac
+      skip_ip "$cip" && continue
+      echo "$cip" >> "$IPF.qg"
+    done < "$DYN"
+  fi
+  sort -u "$IPF.qg" > "$IPF.qg.u" 2>/dev/null && mv "$IPF.qg.u" "$IPF.qg"
+  qn=$(wc -l < "$IPF.qg" 2>/dev/null); qn=${qn:-0}
+  if [ "$qn" -eq 0 ]; then rm -f "$IPF.qg"; return 0; fi
+
+  ipw iptables -F $CO 2>/dev/null
+  ipw iptables -F $CI 2>/dev/null
+  v6q=n
+  if [ "$IPV6_ENABLE" = 1 ] && have6; then
+    v6q=y
+    ipw ip6tables -F $C6O 2>/dev/null
+    ipw ip6tables -F $C6I 2>/dev/null
+  fi
+  ipw iptables -A $CI -m conntrack --ctstate ESTABLISHED,RELATED -j ACCEPT 2>/dev/null
+  [ "$v6q" = y ] && ipw ip6tables -A $C6I -m conntrack --ctstate ESTABLISHED,RELATED -j ACCEPT 2>/dev/null
+  while read -r ip; do
+    [ -z "$ip" ] && continue
+    ipw iptables -A $CO -d "$ip" $JT 2>/dev/null
+    ipw iptables -A $CI -s "$ip" $JT 2>/dev/null
+    if [ "$v6q" = y ]; then
+      case "$ip" in
+        *:*) ipw ip6tables -A $C6O -d "$ip" -j DROP 2>/dev/null
+             ipw ip6tables -A $C6I -s "$ip" -j DROP 2>/dev/null ;;
+      esac
+    fi
+  done < "$IPF.qg"
+  apply_uid_rules
+  log "[quick] 首屏防护已建：IP=$qn uid=${u:-0}/u6=${u6:-0}，随后进入完整解析"
+  rm -f "$IPF.qg"
+}
+
 apply_rules() {
   load_cfg                     # 每次刷新都重读配置，改 config 后不用重启循环
   # 终止动作：REJECT 让连接立刻失败，避免 DROP 黑洞造成应用反复重连。
@@ -311,6 +504,7 @@ apply_rules() {
     JT='-j DROP'
   fi
   ensure_chains
+  quick_guard                   # 先用静态+缓存把防护顶上去，再做耗时解析
   collect_ips
   v6d=$(grep -c ':' "$IPF" 2>/dev/null); v6d=${v6d:-0}
 
@@ -339,11 +533,50 @@ apply_rules() {
     return 0
   fi
 
+  # 入站：已建立连接的响应一律放行（被拦 uid 出站就被拒，建不了连接，不会借此漏网）
+  ipw iptables -A $CI -m conntrack --ctstate ESTABLISHED,RELATED -j ACCEPT 2>/dev/null
+  v6on_now=n
+  if [ "$IPV6_ENABLE" = 1 ] && have6; then
+    v6on_now=y
+    ipw ip6tables -A $C6I -m conntrack --ctstate ESTABLISHED,RELATED -j ACCEPT 2>/dev/null
+  fi
+
   v4=0; v6=0
+  # 整包放行（v1.5.23）：按 uid 跳过全部 IP 拦截，必须排在 REJECT 之前
+  # v1.5.24：v6 链同样要放行，否则 v6 拦截一旦真正生效，天气等业务会被连带断掉
+  : > /data/adb/ccb-allow-uids 2>/dev/null
+  aun=0
+  for au in $ALLOW_UIDS; do
+    case "$au" in ''|*[!0-9]*) continue ;; esac
+    if ipw iptables -A $CO -m owner --uid-owner "$au" -j RETURN 2>/dev/null; then
+      aun=$((aun+1))
+      echo "$au" >> /data/adb/ccb-allow-uids
+    fi
+    [ "$v6on_now" = y ] && ipw ip6tables -A $C6O -m owner --uid-owner "$au" -j RETURN 2>/dev/null
+  done
+  [ "$aun" -gt 0 ] && chmod 644 /data/adb/ccb-allow-uids 2>/dev/null
+  # 业务放行（v1.5.23）：uid+IP 白名单必须排在 IP 拦截之前，
+  # 否则 REJECT 先命中，后面的放行规则永远轮不到（旧版把放行链挂在链尾，形同虚设）
+  : > /data/adb/ccb-allow-ips 2>/dev/null
+  an=0
+  for kv in $ALLOW_UID_IPS; do
+    case "$kv" in *:*) : ;; *) continue ;; esac
+    au=${kv%%:*}; aip=${kv#*:}
+    case "$au" in ''|*[!0-9]*) continue ;; esac
+    is_v4 "$aip" || continue
+    if ipw iptables -A $CO -m owner --uid-owner "$au" -d "$aip" -j RETURN 2>/dev/null; then
+      an=$((an+1))
+      grep -qxF "$aip" /data/adb/ccb-allow-ips 2>/dev/null || echo "$aip" >> /data/adb/ccb-allow-ips
+    fi
+  done
+  [ "$an" -gt 0 ] && chmod 644 /data/adb/ccb-allow-ips 2>/dev/null
   while IFS= read -r ip; do
     [ -z "$ip" ] && continue
     if is_v4 "$ip"; then
       ipw iptables -A $CO -d "$ip" $JT 2>/dev/null && v4=$((v4+1))
+      # 白名单 IP：入站只放行已建立连接的响应，主动入站仍按源 IP 丢弃
+      grep -qxF "$ip" /data/adb/ccb-allow-ips 2>/dev/null && \
+        ipw iptables -A $CI -s "$ip" -m conntrack --ctstate ESTABLISHED,RELATED -j ACCEPT 2>/dev/null
       ipw iptables -A $CI -s "$ip" -j DROP 2>/dev/null
     elif is_v6 "$ip" && [ "$IPV6_ENABLE" = 1 ] && have6; then
       ipw ip6tables -A $C6O -d "$ip" -j DROP 2>/dev/null && v6=$((v6+1))
@@ -351,47 +584,31 @@ apply_rules() {
     fi
   done < "$IPF"
 
-  u=0; u6=0
-  v6on=n
-  if [ "$IPV6_ENABLE" = 1 ] && have6; then v6on=y; fi
-  # 注意：BLOCK_UIDS 常写成多行字符串，空值时仍含换行，必须先去空白再判断
-  if [ -n "$(echo $BLOCK_UIDS)" ] || [ "$PKG_BLOCK_ENABLE" = 1 ]; then
-    ipw iptables -n -L ccb_uid >/dev/null 2>&1 || ipw iptables -N ccb_uid 2>/dev/null
-    jump_unique iptables $CO ccb_uid I
-    ipw iptables -F ccb_uid 2>/dev/null
-    if [ "$v6on" = y ]; then
-      # v1.2.9：按 uid 断网同步到 v6，否则同一个进程换成 v6 连接就绕过去了
-      ipw ip6tables -n -L ccb6_uid >/dev/null 2>&1 || ipw ip6tables -N ccb6_uid 2>/dev/null
-      jump_unique ip6tables $C6O ccb6_uid I
-      ipw ip6tables -F ccb6_uid 2>/dev/null
-    fi
-    for id in $BLOCK_UIDS; do
-      case "$id" in ''|*[!0-9]*) continue ;; esac
-      ipw iptables -A ccb_uid -m owner --uid-owner "$id" $JT && u=$((u+1))
-      [ "$v6on" = y ] && ipw ip6tables -A ccb6_uid -m owner --uid-owner "$id" -j DROP 2>/dev/null && u6=$((u6+1))
-    done
-    if [ "$PKG_BLOCK_ENABLE" = 1 ]; then
-      for p in $PKG_LIST; do
-        puid=$(pm list packages -U "$p" 2>/dev/null | awk '{print $2}' | cut -d ':' -f 2 | head -1)
-        [ -z "$puid" ] && continue
-        ipw iptables -A ccb_uid -m owner --uid-owner "$puid" $JT && u=$((u+1))
-        [ "$v6on" = y ] && ipw ip6tables -A ccb6_uid -m owner --uid-owner "$puid" -j DROP 2>/dev/null && u6=$((u6+1))
+  apply_uid_rules
+  # uid 存在性核对：配置里的 uid 是推断值，ColorOS 版本/机型不同可能对不上；对不上时规则
+  # 照样建、但静默空转，所以查一次权威包表并在结果翻转时点名。
+  # 读 /data/system/packages.list 而不是 pm list packages -U：后者对 platform 共享 uid 的包
+  # （com.coloros.regservice / 10196 这类）根本不列出，每轮都误报「uid 缺失」把真问题盖掉。
+  if [ -n "$(echo $BLOCK_UIDS)" ]; then
+    ulist=$(awk '{print $2}' /data/system/packages.list 2>/dev/null | sort -u)
+    if [ -n "$ulist" ]; then
+      umiss=""
+      for id in $BLOCK_UIDS; do
+        case "$id" in ''|*[!0-9]*) continue ;; esac
+        echo "$ulist" | grep -qx "$id" || umiss="$umiss $id"
       done
-    fi
-  else
-    # 从开改成关：摘跳转、清空并删掉空链，避免残留继续断网
-    ipw iptables -D $CO -j ccb_uid 2>/dev/null
-    ipw iptables -F ccb_uid 2>/dev/null; ipw iptables -X ccb_uid 2>/dev/null
-    if have6; then
-      ipw ip6tables -D $C6O -j ccb6_uid 2>/dev/null
-      ipw ip6tables -F ccb6_uid 2>/dev/null; ipw ip6tables -X ccb6_uid 2>/dev/null
+      if [ "$umiss" != "$(cat "$UIDMISS" 2>/dev/null)" ]; then
+        echo "$umiss" > "$UIDMISS" 2>/dev/null; chmod 644 "$UIDMISS" 2>/dev/null
+        [ -n "$umiss" ] && log "[uid] 配置的 uid$umiss 在本机包表里不存在，按 uid 断网是空转"
+      fi
     fi
   fi
 
-  # 侦察链：只计数不丢包，挂在 ccb_out 末尾（RETURN 回原链继续）
+  # 侦察链：只计数不丢包（RETURN 回原链继续）。v1.5.23 起插到链首，
+  # 旧版追加在链尾时，已被 REJECT 命中的包根本进不来，计数对拦截目标全漏
   if [ "$DETECT_ENABLE" = 1 ]; then
     ipw iptables -n -L ccb_detect >/dev/null 2>&1 || ipw iptables -N ccb_detect 2>/dev/null
-    jump_unique iptables $CO ccb_detect A
+    jump_unique iptables $CO ccb_detect I
   else
     ipw iptables -D $CO -j ccb_detect 2>/dev/null
     ipw iptables -F ccb_detect 2>/dev/null; ipw iptables -X ccb_detect 2>/dev/null
@@ -404,11 +621,12 @@ apply_rules() {
   v4a=$(ipw iptables -S $CO 2>/dev/null | grep -cE -- '-j (DROP|REJECT)')
   v6a=$(ipw ip6tables -S $C6O 2>/dev/null | grep -cE -- '-j (DROP|REJECT)')
   v4a=${v4a:-0}; v6a=${v6a:-0}
+  pb=0; [ -n "$(echo $BLOCK_PKGS)" ] && pb=1
   {
     echo "updated=$(date '+%F %T')"
     echo "v4_rules=$v4a"
     echo "v6_rules=$v6a"
-    echo "pkg_block=$PKG_BLOCK_ENABLE"
+    echo "pkg_block=$pb"
     echo "uid_rules=$u"
     echo "uid6_rules=$u6"
     echo "dyn_total=${dyn_total:-0}"
@@ -417,7 +635,40 @@ apply_rules() {
     echo "detect=${DETECT_ENABLE:-0}"
   } > "$STAT"
 
-  log "规则已刷新：v4=$v4a(本轮新增$v4) v6=$v6a(本轮新增$v6,v6源=$v6d) 整包=$PKG_BLOCK_ENABLE(u=$u u6=$u6) 动态=${dyn_total:-0}(缓存$sticky)"
+  log "规则已刷新：v4=$v4a(本轮新增$v4) v6=$v6a(本轮新增$v6,v6源=$v6d) 包名=$pb(u=$u u6=$u6) 动态=${dyn_total:-0}(缓存$sticky)"
+}
+
+# 开机健康摘要：把这一轮的结论压成一条，异常直接点名。
+# 原先开机后只有一句“启动完成，规则已应用”，规则其实没下发、跳转被子模块顶掉、
+# DoH 整体失效、按 uid 的规则空转都看不出来，必须自己翻日志才能发现。
+health_summary() {
+  hs=0; hd=""
+  if iptables -t filter -S >/dev/null 2>&1; then
+    be=$(iptables --version 2>/dev/null | grep -oE "(nf_tables|legacy)" | head -1)
+    [ -n "$be" ] || be=ok
+  else
+    be=unavailable; hs=$((hs+1)); hd="$hd iptables不可用"
+  fi
+  jo=$(iptables -S OUTPUT 2>/dev/null | grep -cxF -- "-A OUTPUT -j $CO"); jo=${jo:-0}
+  ji=$(iptables -S INPUT 2>/dev/null | grep -cxF -- "-A INPUT -j $CI"); ji=${ji:-0}
+  if [ "$jo" != 1 ] || [ "$ji" != 1 ]; then hs=$((hs+1)); hd="$hd 跳转$jo/$ji"; fi
+  ro=$(iptables -S $CO 2>/dev/null | grep -cE -- "-j (DROP|REJECT)"); ro=${ro:-0}
+  if [ "$ro" -lt 1 ] 2>/dev/null; then hs=$((hs+1)); hd="$hd 出站规则为0"; fi
+  v6st=$(cat /data/adb/ccb-v6-alarm 2>/dev/null)
+  if [ "$IPV6_ENABLE" = 1 ] && [ "$IPV6_DOH" = 1 ] && have6; then
+    [ "$v6st" = down ] && { hs=$((hs+1)); hd="$hd DoH全失败"; }
+  elif [ "$v6st" != na ]; then
+    echo na > /data/adb/ccb-v6-alarm 2>/dev/null
+  fi
+  um=$(cat /data/adb/ccb-uid-miss 2>/dev/null)
+  [ -n "$um" ] && { hs=$((hs+1)); hd="$hd uid缺失:$um"; }
+  pm=$(cat /data/adb/ccb-pkg-miss 2>/dev/null)
+  [ -n "$pm" ] && { hs=$((hs+1)); hd="$hd 包名缺失:$pm"; }
+  if [ "$hs" -eq 0 ]; then
+    log "[health] 自检通过：iptables=$be 出站=${ro} 跳转=${jo}/${ji} 按uid=${u:-0} v6=${v6a:-0} 动态=${dyn_total:-0}"
+  else
+    log "[health] 自检异常 ${hs} 项：$hd （iptables=$be 出站=${ro} 跳转=${jo}/${ji} 按uid=${u:-0} v6=${v6a:-0}）"
+  fi
 }
 
 refresh_loop() {
@@ -430,14 +681,25 @@ refresh_loop() {
 
 loop_pid() { cat "$PIDF" 2>/dev/null; }
 
-# pid 文件里的进程必须真的是本模块的循环，避免 pid 复用时误判
-loop_alive() {
-  p=$(loop_pid)
-  [ -n "$p" ] || return 1
-  kill -0 "$p" 2>/dev/null || return 1
-  cat "/proc/$p/cmdline" 2>/dev/null | tr '\0' ' ' | grep -q 'service\.sh' || return 1
+# 常驻进程存活判定，四类（刷新循环 / 侦察 / 守护 / 快照）共用一套口径：
+#   pid 文件有值 → pid>1 → 进程在 → cmdline 含标记 → 脚本不比进程旧（脚本被热加载替换就重启）
+# 以前每个进程各写一遍，有的校 mtime、有的不校，热加载后常出现「新脚本 + 旧进程」长期并存。
+daemon_alive() {
+  dp=$(cat "$1" 2>/dev/null)
+  case "$dp" in ''|*[!0-9]*) return 1 ;; esac
+  [ "$dp" -gt 1 ] || return 1
+  kill -0 "$dp" 2>/dev/null || return 1
+  [ -n "$2" ] || return 0
+  tr '\0' ' ' < "/proc/$dp/cmdline" 2>/dev/null | grep -q -- "$2" || return 1
+  if [ -n "$3" ]; then
+    fm=$(stat -c %Y "$3" 2>/dev/null)
+    pm=$(stat -c %Y "/proc/$dp" 2>/dev/null)
+    [ -n "$fm" ] && [ -n "$pm" ] && [ "$fm" -gt "$pm" ] 2>/dev/null && return 1
+  fi
   return 0
 }
+
+loop_alive() { daemon_alive "$PIDF" 'service\.sh'; }
 
 # 判断 pid 是否真的是「本模块的刷新循环 shell」，三道闸任一不满足就绝不碰：
 #   1) pid 必须 > 1（init 及其名下进程永远不是我们的循环，杀它们等于杀全机）
@@ -512,6 +774,9 @@ else
   log "启动完成，规则已应用"
 fi
 
+# 开机健康摘要：无论是否走了快速模式，都按当前实际状态自检一次
+health_summary
+
 if [ "$DYNAMIC_ENABLE" = 1 ] && [ "$CCB_NO_LOOP" != 1 ]; then
   kill_dupes
   if loop_alive; then
@@ -537,13 +802,7 @@ kill_strays() {
   done
 }
 
-detect_alive() {
-  p=$(cat "$DPID" 2>/dev/null)
-  [ -n "$p" ] || return 1
-  kill -0 "$p" 2>/dev/null || return 1
-  cat "/proc/$p/cmdline" 2>/dev/null | tr '\0' ' ' | grep -q 'detect\.sh' || return 1
-  return 0
-}
+detect_alive() { daemon_alive "$DPID" 'detect\.sh' "$MODDIR/detect.sh"; }
 
 stop_detect() {
   p=$(cat "$DPID" 2>/dev/null)
@@ -568,28 +827,23 @@ else
 fi
 
 # ---- 守护进程（v1.2.1）----
-guard_alive() {
-  p=$(cat "$GPID" 2>/dev/null)
-  [ -n "$p" ] || return 1
-  kill -0 "$p" 2>/dev/null || return 1
-  cat "/proc/$p/cmdline" 2>/dev/null | tr '\0' ' ' | grep -q 'ccb-guard\.sh' || return 1
-  return 0
-}
+guard_alive() { daemon_alive "$GPID" 'ccb-guard\.sh' "$MODDIR/ccb-guard.sh"; }
 
 if [ "${GUARD_ENABLE:-1}" = 1 ]; then
-  if [ "$CCB_NO_LOOP" != 1 ]; then
-    if guard_alive; then
-      kill_strays ccb-guard.sh "$(cat "$GPID")"
-      log "守护进程已在运行 pid=$(cat "$GPID")，跳过"
-    else
-      old=$(cat "$GPID" 2>/dev/null)
-      [ -n "$old" ] && kill -9 "$old" 2>/dev/null
-      kill_strays ccb-guard.sh ""
-      : > "$GPID"
-      setsid sh "$MODDIR/ccb-guard.sh" >/dev/null 2>&1 &
-      sleep 1
-      log "守护进程已启动 pid=$(cat "$GPID") 间隔=${GUARD_INTERVAL:-300}s"
-    fi
+  if guard_alive; then
+    [ "$CCB_NO_LOOP" = 1 ] || kill_strays ccb-guard.sh "$(cat "$GPID")"
+    [ "$CCB_NO_LOOP" = 1 ] || log "守护进程已在运行 pid=$(cat "$GPID")，跳过"
+  else
+    # v1.5.17：CCB_NO_LOOP=1（热加载单次重建、刷新循环内调用）此前会连带跳过守护启动，
+    # 导致热加载替换文件、旧 guard 被收掉后没人补位，模块失去自愈能力。
+    # 单次模式下仍要保证守护存活，只是不做全局 kill_strays，避免误伤正在跑的同名进程。
+    old=$(cat "$GPID" 2>/dev/null)
+    [ -n "$old" ] && kill -9 "$old" 2>/dev/null
+    [ "$CCB_NO_LOOP" = 1 ] || kill_strays ccb-guard.sh ""
+    : > "$GPID"
+    setsid sh "$MODDIR/ccb-guard.sh" >/dev/null 2>&1 &
+    sleep 1
+    log "守护进程已启动 pid=$(cat "$GPID") 间隔=${GUARD_INTERVAL:-60}s"
   fi
 else
   # 关掉守护：单次模式也要生效（否则改配置后守护还会继续跑）
@@ -619,6 +873,9 @@ rm -f /data/local/tmp/ccb-volkey.fifo
 # 页面因此改成直读这份由 root 定时写好的快照，全程不经过 exec。
 # 放在单次模式退出之前：热加载也要把这条快照循环补起来。
 SNAPF=/data/local/tmp/ccb-snap.pid
+# 循环体内容指纹：build 阶段按 service.sh 全文算出后替换进来。循环体一改指纹就变，
+# 认领时比对指纹，指纹不符的旧循环会被换掉——不靠人工记版本号，也不会漏
+SNAPSIG=33b68889
 if [ -d "$MODDIR/webroot" ]; then
   # v1.5.1：umask 只约束新建文件，历史上被 umask 000 放大成 666 的旧文件要就地自愈一次
   chmod 644 "$MODDIR/webroot/ccb-live.txt" 2>/dev/null
@@ -635,12 +892,22 @@ if [ -d "$MODDIR/webroot" ]; then
     snap_cl=$(cat "$d/cmdline" 2>/dev/null | tr '\0' ' ')
     case "$snap_cl" in
       *ccb-snap-loop*)
-        if [ -z "$snap_keep" ]; then
-          snap_keep=$snap_p
-        else
-          kill -9 "$snap_p" 2>/dev/null
-          log "WebUI 快照循环重复 pid=$snap_p，已收掉"
-        fi
+        case "$snap_cl" in
+          *"ccb-snap-loop-$SNAPSIG"*)
+            if [ -z "$snap_keep" ]; then
+              snap_keep=$snap_p
+            else
+              kill -9 "$snap_p" 2>/dev/null
+              log "WebUI 快照循环重复 pid=$snap_p，已收掉"
+            fi
+            ;;
+          *)
+            # v1.5.6：循环体与本版不一致（内容指纹不同）就换成新版。
+            # 原来只认 ccb-snap-loop 这个标记，导致改了循环体也永远换不掉旧进程
+            kill -9 "$snap_p" 2>/dev/null
+            log "WebUI 快照循环内容已过期 pid=$snap_p，已换成新版"
+            ;;
+        esac
         ;;
       *state.sh*ccb-live.tmp*|*ccb-live.tmp*state.sh*)
         kill -9 "$snap_p" 2>/dev/null
@@ -652,7 +919,7 @@ if [ -d "$MODDIR/webroot" ]; then
     [ "$(cat "$SNAPF" 2>/dev/null)" = "$snap_keep" ] || echo "$snap_keep" > "$SNAPF"
   else
     rm -f "$SNAPF"
-    setsid sh -c "echo \$\$ > '$SNAPF'; while :; do sh '$MODDIR/webroot/state.sh' > '$MODDIR/webroot/ccb-live.tmp' 2>&1; cmp -s '$MODDIR/webroot/ccb-live.tmp' '$MODDIR/webroot/ccb-live.txt' || mv -f '$MODDIR/webroot/ccb-live.tmp' '$MODDIR/webroot/ccb-live.txt'; [ -f '$MODDIR/webroot/ccb-live.tmp' ] && rm -f '$MODDIR/webroot/ccb-live.tmp'; sleep 5; done # ccb-snap-loop" >/dev/null 2>&1 &
+    setsid sh -c "echo \$\$ > '$SNAPF'; while :; do sh '$MODDIR/webroot/state.sh' > '$MODDIR/webroot/ccb-live.tmp' 2>&1; cmp -s '$MODDIR/webroot/ccb-live.tmp' '$MODDIR/webroot/ccb-live.txt' || mv -f '$MODDIR/webroot/ccb-live.tmp' '$MODDIR/webroot/ccb-live.txt'; [ -f '$MODDIR/webroot/ccb-live.tmp' ] && rm -f '$MODDIR/webroot/ccb-live.tmp'; sleep 5; done # ccb-snap-loop-33b68889" >/dev/null 2>&1 &
     sleep 1
     # v1.5.1：pid 由子进程自己写进 SNAPF，开机早期 ps 抓取会落空（日志出现 pid= 空白），
     # 改成轮询读 pid 文件，最多 3 次 × 1 秒，最后才退回 ps
@@ -669,7 +936,7 @@ if [ -d "$MODDIR/webroot" ]; then
       snap_new=$(ps -A -o PID,ARGS 2>/dev/null | grep '[c]cb-snap-loop' | awk 'NR==1{print $1}')
     fi
     [ -n "$snap_new" ] && echo "$snap_new" > "$SNAPF"
-    log "WebUI 状态快照循环已启动 pid=${snap_new:-?}（5s）"
+    log "WebUI 状态快照循环已启动 pid=${snap_new:-?}（固定 5s）"
   fi
 fi
 
