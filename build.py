@@ -10,7 +10,7 @@ import hashlib, io, os, re, sys, zipfile
 
 SRC = os.path.dirname(os.path.abspath(__file__))
 OUTDIR = os.path.dirname(SRC)
-SKIP = {'build.py', 'fix_v1510.py', '__pycache__'}
+SKIP = {'build.py', 'fix_v1510.py', '__pycache__', 'dist'}
 
 
 def resign(src_dir):
@@ -49,7 +49,15 @@ def main():
             files.append((os.path.relpath(full, SRC).replace('\\', '/'), full))
     files.sort()
 
-    out = os.path.join(OUTDIR, 'coloros-cloud-block-%s.zip' % ver)
+    # 输出目录：CI 里必须落在仓库内（workflow 的 files: dist/*.zip 才取得到），
+    # 之前统一写到仓库父目录，Release 建出来是空的、job 却照样报 success。
+    # 本地仍输出到上级目录，保持原有习惯。
+    if os.environ.get('GITHUB_ACTIONS') == 'true':
+        outdir = os.path.join(SRC, 'dist')
+        os.makedirs(outdir, exist_ok=True)
+    else:
+        outdir = OUTDIR
+    out = os.path.join(outdir, 'coloros-cloud-block-%s.zip' % ver)
     with zipfile.ZipFile(out, 'w', zipfile.ZIP_STORED) as z:
         for arc, full in files:
             zi = zipfile.ZipInfo(arc, date_time=(2026, 12, 2, 0, 0, 0))
