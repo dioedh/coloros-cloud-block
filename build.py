@@ -10,7 +10,10 @@ import hashlib, io, os, re, sys, zipfile
 
 SRC = os.path.dirname(os.path.abspath(__file__))
 OUTDIR = os.path.dirname(SRC)
-SKIP = {'build.py', 'fix_v1510.py', '__pycache__', 'dist'}
+# 只跳构建产物与「仓库有、模块不需要」的目录：.git / .github / docs 都在仓库根，
+# 不排除的话 CI 打出来的包会多 130 KB 无关内容（.git 的 pack 文件），本地包却没有，
+# 两边产物对不上。
+SKIP = {'build.py', 'fix_v1510.py', '__pycache__', 'dist', '.git', '.github', 'docs'}
 
 
 def resign(src_dir):
