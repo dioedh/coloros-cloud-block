@@ -11,9 +11,9 @@ import io, os, zipfile
 SRC = os.path.dirname(os.path.abspath(__file__))
 OUTDIR = os.path.dirname(SRC)
 
-# 跳构建产物与「仓库有、模块不需要」的内容：.git / .github / docs 都在仓库根，
-# 不排除的话 CI 打出的包会多 130 KB 无关内容，本地包却没有，两边产物对不上。
-SKIP = {'build.py', '__pycache__', 'dist', '.git', '.github', 'docs', '.gitignore'}
+# 跳构建产物与「仓库有、模块不需要」的内容：build.ps1 是本地打包壳，build.py 是打包器本体，
+# .git / .github / docs 都在仓库根，不排除的话 CI 打出的包会多 130 KB 无关内容。
+SKIP = {'build.py', 'build.ps1', '__pycache__', 'dist', '.git', '.github', 'docs', '.gitignore'}
 
 
 def collect(src_dir):

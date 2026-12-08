@@ -1,5 +1,12 @@
 # 更新记录
 
+## v1.6.3（2026-12-08）
+
+- 打包接入模块基线工具链：新增 `build.ps1`，打包前先跑 `dioedh/magisk-module-baseline` 的 `tools/check.ps1` 静态检查（module.prop 字段与版本分段、安装器模式、CRLF/BOM），通过后再调 `build.py` 出包。打包器仍只有 `build.py` 一份，本地与 CI 产物保持一致。
+- 安装入口保持不变：仍是自写极简 `update-binary` + `customize.sh`，未迁移到 MMT 骨架。现网已验证可装可跑，不为统一骨架去动安装路径。
+- `build.py` 的排除表补 `build.ps1`，该壳文件不进 zip。
+- 基线 `check.ps1` 增加「极简安装器模式」判定：自带 `update-binary` 但无 `common/functions.sh` 的模块不再被误判为缺少 functions.sh 挂载。
+
 ## v1.6.2（2026-12-08）
 
 **移除 KSU/APatch WebUI 与配套快照循环，检测补代码层。**
