@@ -38,13 +38,10 @@ README.md        使用说明（目录、原理、配置、发版流程）
 CHANGELOG.md     更新记录（按版本倒序）
 DISCLAIMER.md    免责声明与研究说明
 docs/ENDPOINTS.md  端点清单与静态表来源说明（只文档，不参与运行）
-webroot/index.html  KSU / APatch WebUI 入口：读实时状态、重建规则、切跳转开关、看日志
-webroot/state.sh    WebUI 状态脚本（输出 VER/OUT/IN/PROMO 等键值行）
-webroot/act.sh      WebUI 动作脚本（重建规则 / 切开关 / 看日志）
 META-INF/…       安装入口
 ```
 
-四份文档直接维护在仓库根目录；`build.py` 只负责按 `service.sh` 内容重算快照指纹并打包，不改文档正文。
+四份文档直接维护在仓库根目录；`build.py` 只负责打包，不改文档正文。
 
 ## 生效与回退
 
@@ -61,15 +58,13 @@ META-INF/…       安装入口
 - 日志超过 `LOG_MAX` 时先压到最近 300 行，仍超再压到 50 行，最后按字节截断。
 - 数值配置都有兜底：`REFRESH_INTERVAL` / `DETECT_INTERVAL` / `DETECT_MAX` / `LOG_MAX` 填了非数字按默认值，低于下限按下限（间隔最小 30 秒、`LOG_MAX` 最小 4 KB、`DETECT_MAX` 最小 1），所以填 0 不会把循环变成忙循环；`DETECT_PROMOTE_HITS` / `DETECT_PROMOTE_BYTES` / `DETECT_PROMOTE_MAX` 同样兜底。
 
-## WebUI
+## 入口
 
-KernelSU / APatch 的 WebUI 里直接打开模块页面，入口是 `webroot/index.html`。Magisk 没有 WebUI，走「操作」按钮的文本面板。
+没有 WebUI 页面，全部功能在面具的「操作」按钮里：点开是一次性执行的文本面板，只读状态、不写任何文件。
 
-- 显示：版本、出站/入站规则数、v6 出站、uid 断网条数、动态表条数、最近刷新时间，以及刷新循环 / 上传侦察 / 守护 / 音量键跳转的运行状态。
-- 动作：刷新状态、重建规则、切换跳转开关、查看最近日志；命令输出可一键复制。
-- 取数通路：`service.sh` 启动一条 root 常驻循环执行 `webroot/state.sh`，结果原子替换写进 `webroot/ccb-live.txt`，内容没变就不落盘。固定 5 秒一次；息屏时系统冻结后台进程，实际等于暂停，亮屏立即恢复。页面只用 `fetch` 读这个文件，不调 `exec`、不等回调——部分宿主（如装在 Magisk 上的 KernelSU WebUI）能调 `exec`/`spawn`，但结果不回传、命令写文件的副作用也不落盘，页面只会读到空。
-- 动作结果：单独写进 `webroot/ccb-act.out`，与状态快照彻底分开。宿主不执行时页面不报假成功，而是给出等价的可执行命令，复制到面具「操作」面板或 root 终端执行即可。
-- 兼容：不支持 `exec` 的宿主仍能显示状态（走快照文件）；快照不可用时才退回 `exec` 通路。
+- 显示：版本、链状态、出站/入站/v6 规则数、命中计数前 5 条、上传候选最近 10 条、新包首次联网记录、刷新/侦察/守护三个进程的运行状态、跳转开关、最近状态与日志尾部。
+- 音量键：点「操作」时读一次按键，音量+ 打开仓库列表、音量- 只打印链接；`ST_KEYS=0` 关掉这个入口。不常驻监听，平时音量键不经过模块。
+- 子命令：`sh action.sh promo on|off` 切跳转开关，`sh action.sh repo` 直接打开主页。
 
 ## 上传目标侦察
 

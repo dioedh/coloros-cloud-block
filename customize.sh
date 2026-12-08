@@ -3,7 +3,7 @@
 v=$(grep -E "^version=" "$MODPATH/module.prop" 2>/dev/null | cut -d= -f2)
 ui_print "- 模块：ColorOS 远程风控机制研究 ${v:-unknown}"
 set_perm_recursive $MODPATH 0 0 0755 0644
-for f in service.sh uninstall.sh action.sh customize.sh detect.sh ccb-promote.sh ccb-guard.sh webroot/state.sh webroot/act.sh; do
+for f in service.sh uninstall.sh action.sh customize.sh detect.sh ccb-promote.sh ccb-guard.sh; do
   [ -f "$MODPATH/$f" ] && set_perm "$MODPATH/$f" 0 0 0755
 done
 # 重装时保留旧 config.conf，并把包内新增的配置项补进去（不覆盖用户已经改过的值）
@@ -27,5 +27,5 @@ else
   ui_print "- 未发现旧配置，使用包内默认 config.conf"
 fi
 ui_print "- 安装完成，重启生效；配置在 $MODPATH/config.conf"
-ui_print "- 已合并上报阻断：uid 10102 整包断网 + 上报网关 IP"
+ui_print "- 按 config.conf 拦截系统上报组件与上报网关，入口在面具「操作」按钮"
 ui_print "- 在 Windows 编辑 config 存成 CRLF 也能正常读取"

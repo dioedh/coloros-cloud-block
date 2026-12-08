@@ -1,5 +1,5 @@
 #!/system/bin/sh
-# v1.5.1：开机服务的 umask 是 000，重建出来的 ccb-live.txt / pid 会变成 666（任何应用可改），
+# 开机服务的 umask 是 000，模块重建的状态文件与 pid 会变成 666（任何应用可改），
 # 统一收紧到 022，新建文件为 644
 umask 022
 # v1.2.12：xtables 锁被别的模块（如 AGH）占住时，单次 -w 5 等不到就重试一次
@@ -50,7 +50,6 @@ DYN_N=/data/adb/ccb-dyn.new
 DYN_CUR=/data/adb/ccb-dyn.cur
 EXTRA=/data/adb/ccb-extra
 EXTRA_T=/data/adb/ccb-extra.ts
-CAND=/data/adb/ccb-candidates.tsv
 DOH=/data/adb/ccb-doh.tmp
 DPID=/data/local/tmp/ccb-detect.pid
 GPID=/data/local/tmp/ccb-sentinel.pid
@@ -60,10 +59,6 @@ PIDF=/data/local/tmp/ccb-refresh.pid
 BBNS=/data/adb/magisk/busybox
 V6ALARM=/data/adb/ccb-v6-alarm
 UIDMISS=/data/adb/ccb-uid-miss
-PKGMISS=/data/adb/ccb-pkg-miss
-PKGRES=/data/adb/ccb-pkg-res
-ALLOWU=/data/adb/ccb-allow-uids
-ALLOWI=/data/adb/ccb-allow-ips
 
 CO=ccb_out
 CI=ccb_in
@@ -395,7 +390,7 @@ apply_uid_rules() {
     _bu="$_bu$_pu "
     _pres="$_pres$p=$_pu "
   done
-  # 包名解析结果与失败清单，供 WebUI 与自检读取
+  # 包名解析结果与失败清单，供自检读取
   printf '%s\n' "$_pres" > /data/adb/ccb-pkg-res 2>/dev/null
   chmod 644 /data/adb/ccb-pkg-res 2>/dev/null
   _pprev=$(cat /data/adb/ccb-pkg-miss 2>/dev/null)
@@ -866,79 +861,6 @@ for d in /proc/[0-9]*; do
   esac
 done
 rm -f /data/local/tmp/ccb-volkey.fifo
-: > /dev/null 2>&1
 
-# ---- WebUI 状态快照（v1.4.5）----
-# 这台机的 KSU WebUI 宿主里 exec/spawn 叫得到但不回传结果、命令副作用也不落盘，
-# 页面因此改成直读这份由 root 定时写好的快照，全程不经过 exec。
-# 放在单次模式退出之前：热加载也要把这条快照循环补起来。
-SNAPF=/data/local/tmp/ccb-snap.pid
-# 循环体内容指纹：build 阶段按 service.sh 全文算出后替换进来。循环体一改指纹就变，
-# 认领时比对指纹，指纹不符的旧循环会被换掉——不靠人工记版本号，也不会漏
-SNAPSIG=33b68889
-if [ -d "$MODDIR/webroot" ]; then
-  # v1.5.1：umask 只约束新建文件，历史上被 umask 000 放大成 666 的旧文件要就地自愈一次
-  chmod 644 "$MODDIR/webroot/ccb-live.txt" 2>/dev/null
-  chmod 644 "$SNAPF" 2>/dev/null
-  chmod 644 "$CAND" 2>/dev/null
-  chmod 644 /data/adb/ccb-newpkgs.tsv 2>/dev/null
-  # v1.4.8：不再只信 pid 文件。热加载时旧循环还在、pid 文件可能被覆盖或失效，
-  # 只靠 pid 校验会叠出第二条循环（实测出现过两条同时写同一个 tmp）。
-  # 这里直接遍历 /proc 认领：留一条、多余的收掉，一条都没有才新建。
-  snap_keep=""
-  for d in /proc/[0-9]*; do
-    snap_p=${d#/proc/}
-    [ "$snap_p" = "$$" ] && continue
-    snap_cl=$(cat "$d/cmdline" 2>/dev/null | tr '\0' ' ')
-    case "$snap_cl" in
-      *ccb-snap-loop*)
-        case "$snap_cl" in
-          *"ccb-snap-loop-$SNAPSIG"*)
-            if [ -z "$snap_keep" ]; then
-              snap_keep=$snap_p
-            else
-              kill -9 "$snap_p" 2>/dev/null
-              log "WebUI 快照循环重复 pid=$snap_p，已收掉"
-            fi
-            ;;
-          *)
-            # v1.5.6：循环体与本版不一致（内容指纹不同）就换成新版。
-            # 原来只认 ccb-snap-loop 这个标记，导致改了循环体也永远换不掉旧进程
-            kill -9 "$snap_p" 2>/dev/null
-            log "WebUI 快照循环内容已过期 pid=$snap_p，已换成新版"
-            ;;
-        esac
-        ;;
-      *state.sh*ccb-live.tmp*|*ccb-live.tmp*state.sh*)
-        kill -9 "$snap_p" 2>/dev/null
-        log "WebUI 快照循环旧格式 pid=$snap_p，已换成新版"
-        ;;
-    esac
-  done
-  if [ -n "$snap_keep" ]; then
-    [ "$(cat "$SNAPF" 2>/dev/null)" = "$snap_keep" ] || echo "$snap_keep" > "$SNAPF"
-  else
-    rm -f "$SNAPF"
-    setsid sh -c "echo \$\$ > '$SNAPF'; while :; do sh '$MODDIR/webroot/state.sh' > '$MODDIR/webroot/ccb-live.tmp' 2>&1; cmp -s '$MODDIR/webroot/ccb-live.tmp' '$MODDIR/webroot/ccb-live.txt' || mv -f '$MODDIR/webroot/ccb-live.tmp' '$MODDIR/webroot/ccb-live.txt'; [ -f '$MODDIR/webroot/ccb-live.tmp' ] && rm -f '$MODDIR/webroot/ccb-live.tmp'; sleep 5; done # ccb-snap-loop-33b68889" >/dev/null 2>&1 &
-    sleep 1
-    # v1.5.1：pid 由子进程自己写进 SNAPF，开机早期 ps 抓取会落空（日志出现 pid= 空白），
-    # 改成轮询读 pid 文件，最多 3 次 × 1 秒，最后才退回 ps
-    snap_new=
-    snap_try=0
-    while [ "$snap_try" -lt 3 ]; do
-      snap_new=$(cat "$SNAPF" 2>/dev/null)
-      [ -n "$snap_new" ] && [ -d "/proc/$snap_new" ] && break
-      snap_new=
-      snap_try=$((snap_try + 1))
-      [ "$snap_try" -lt 3 ] && sleep 1
-    done
-    if [ -z "$snap_new" ]; then
-      snap_new=$(ps -A -o PID,ARGS 2>/dev/null | grep '[c]cb-snap-loop' | awk 'NR==1{print $1}')
-    fi
-    [ -n "$snap_new" ] && echo "$snap_new" > "$SNAPF"
-    log "WebUI 状态快照循环已启动 pid=${snap_new:-?}（固定 5s）"
-  fi
-fi
-
-# 单次模式（热加载/测试）在侦察与快照处理完后再退出
+# 单次模式（热加载/测试）在侦察处理完后再退出
 [ "$CCB_NO_LOOP" = 1 ] && exit 0

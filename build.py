@@ -1,62 +1,57 @@
 # -*- coding: utf-8 -*-
 """coloros-cloud-block 打包器
 
-替代丢失的 build_ccb.py：直接以本目录的成品文件为准打包，构建时重算 service.sh
-的内容指纹，保证快照循环能识别内容变化并自动换新循环。
+以本目录的成品文件为准直接打包。模块已移除 KSU WebUI 与配套快照循环，
+因此不再需要重算 service.sh 内容指纹：包内文件即源文件，逐字节一致。
 
 用法：python build.py
 """
-import hashlib, io, os, re, sys, zipfile
+import io, os, zipfile
 
 SRC = os.path.dirname(os.path.abspath(__file__))
 OUTDIR = os.path.dirname(SRC)
-# 只跳构建产物与「仓库有、模块不需要」的目录：.git / .github / docs 都在仓库根，
-# 不排除的话 CI 打出来的包会多 130 KB 无关内容（.git 的 pack 文件），本地包却没有，
-# 两边产物对不上。
-SKIP = {'build.py', 'fix_v1510.py', '__pycache__', 'dist', '.git', '.github', 'docs', '.gitignore'}
+
+# 跳构建产物与「仓库有、模块不需要」的内容：.git / .github / docs 都在仓库根，
+# 不排除的话 CI 打出的包会多 130 KB 无关内容，本地包却没有，两边产物对不上。
+SKIP = {'build.py', '__pycache__', 'dist', '.git', '.github', 'docs', '.gitignore'}
 
 
-def resign(src_dir):
-    """重算 service.sh 指纹：先把指纹字段归一成占位符再算，避免自引用。"""
-    p = os.path.join(src_dir, 'service.sh')
-    t = io.open(p, encoding='utf-8').read()
-    m = re.search(r'(?m)^SNAPSIG=([0-9a-f]{8})$', t)
-    if not m:
-        return None
-    old = m.group(1)
-    norm = re.sub(r'(?m)^SNAPSIG=[0-9a-f]{8}$', 'SNAPSIG=__SIG__', t)
-    norm = re.sub(r'ccb-snap-loop-[0-9a-f]{8}', 'ccb-snap-loop-__SIG__', norm)
-    new = hashlib.sha256(norm.encode('utf-8')).hexdigest()[:8]
-    if new != old:
-        t = re.sub(r'(?m)^SNAPSIG=[0-9a-f]{8}$', 'SNAPSIG=' + new, t)
-        t = re.sub(r'ccb-snap-loop-[0-9a-f]{8}', 'ccb-snap-loop-' + new, t)
-        io.open(p, 'w', encoding='utf-8', newline='\n').write(t)
-    return old, new
-
-
-def main():
-    prop = io.open(os.path.join(SRC, 'module.prop'), encoding='utf-8').read()
-    ver = re.search(r'^version=(.+)$', prop, re.M).group(1).strip()
-    code = re.search(r'^versionCode=(\d+)$', prop, re.M).group(1).strip()
-    old, new = resign(SRC)
-    if old:
-        print('service.sh 指纹 %s -> %s' % (old, new))
-
+def collect(src_dir):
+    """列出要打进包的 (压缩内路径, 本地绝对路径)，按路径排序保证可复现。"""
     files = []
-    for root, dirs, names in os.walk(SRC):
+    for root, dirs, names in os.walk(src_dir):
         dirs[:] = [d for d in dirs if d not in SKIP]
         for n in sorted(names):
             if n in SKIP or n.endswith('.py') or n.endswith('.pyc'):
                 continue
             full = os.path.join(root, n)
-            files.append((os.path.relpath(full, SRC).replace('\\', '/'), full))
+            files.append((os.path.relpath(full, src_dir).replace('\\', '/'), full))
     files.sort()
+    return files
 
-    # 输出目录：CI 里必须落在仓库内（workflow 的 files: dist/*.zip 才取得到），
-    # 之前统一写到仓库父目录，Release 建出来是空的、job 却照样报 success。
+
+def read_meta(src_dir):
+    """从 module.prop 取版本，缺字段直接失败，不生成版本不明的包。"""
+    prop = io.open(os.path.join(src_dir, 'module.prop'), encoding='utf-8').read()
+    pair = {}
+    for line in prop.splitlines():
+        if '=' in line:
+            k, v = line.split('=', 1)
+            pair[k.strip()] = v.strip()
+    ver, code = pair.get('version'), pair.get('versionCode')
+    if not ver or not code:
+        raise SystemExit('module.prop 缺少 version 或 versionCode')
+    return ver, code
+
+
+def build(src_dir):
+    ver, code = read_meta(src_dir)
+    files = collect(src_dir)
+    # CI 里必须落在仓库内（workflow 的 files: dist/*.zip 才取得到），
+    # 之前统一写仓库父目录，Release 建出来是空的、job 却照样 success。
     # 本地仍输出到上级目录，保持原有习惯。
     if os.environ.get('GITHUB_ACTIONS') == 'true':
-        outdir = os.path.join(SRC, 'dist')
+        outdir = os.path.join(src_dir, 'dist')
         os.makedirs(outdir, exist_ok=True)
     else:
         outdir = OUTDIR
@@ -69,7 +64,8 @@ def main():
                 z.writestr(zi, f.read())
     print('built %s %d bytes %d entries' % (out, os.path.getsize(out), len(files)))
     print('version=%s versionCode=%s' % (ver, code))
+    return out
 
 
 if __name__ == '__main__':
-    main()
+    build(SRC)
