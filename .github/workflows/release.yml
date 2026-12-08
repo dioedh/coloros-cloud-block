@@ -1,0 +1,59 @@
+name: build-and-release
+
+on:
+  push:
+    branches: [main]
+    paths:
+      - 'module.prop'
+      - 'config.conf'
+      - 'service.sh'
+      - 'detect.sh'
+      - 'ccb-guard.sh'
+      - 'ccb-promote.sh'
+      - 'uninstall.sh'
+      - 'action.sh'
+      - 'customize.sh'
+      - 'webroot/index.html'
+      - 'webroot/state.sh'
+      - 'webroot/act.sh'
+      - 'README.md'
+      - 'CHANGELOG.md'
+      - 'DISCLAIMER.md'
+      - 'docs/ENDPOINTS.md'
+      - 'build.py'
+
+permissions:
+  contents: write
+
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+
+      - name: Build module zip
+        run: python3 build.py
+
+      - name: Read version
+        id: ver
+        run: |
+          v=$(grep '^version=' module.prop | cut -d= -f2)
+          echo "tag=$v" >> "$GITHUB_OUTPUT"
+          echo "tag=$v"
+
+      - name: Publish release
+        uses: softprops/action-gh-release@v2
+        with:
+          tag_name: ${{ steps.ver.outputs.tag }}
+          name: ColorOS 远程风控机制研究 ${{ steps.ver.outputs.tag }}
+          body: |
+            安装：下载 `coloros-cloud-block-${{ steps.ver.outputs.tag }}.zip`，在 Magisk 里「从本地安装」，重启生效。
+
+            本项目仅用于技术学习、安全研究与技术原理验证，详细条款见仓库 `DISCLAIMER.md`。
+
+            配置在模块目录的 `config.conf`，改完以 root 跑一次 `service.sh` 即可生效，不用重启。
+          files: dist/*.zip
