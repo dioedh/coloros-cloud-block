@@ -3,7 +3,9 @@
 # 用法：sh hotload.sh /data/local/tmp/ccb-src   |   sh hotload.sh rollback
 SRC=${1:-/data/local/tmp/ccb-src}
 M=/data/adb/modules/coloros-cloud-block
-LOG=/data/adb/ccb.log
+CCBD=/data/adb/coloros-cloud-block
+LOG=$CCBD/log
+mkdir -p "$CCBD" 2>/dev/null
 BIN="module.prop config.conf service.sh detect.sh ccb-guard.sh ccb-promote.sh uninstall.sh action.sh customize.sh README.md CHANGELOG.md DISCLAIMER.md skip_mount"
 SHF="service.sh detect.sh ccb-guard.sh ccb-promote.sh uninstall.sh action.sh customize.sh"
 log() { echo "$(date '+%F %T') [hotload] $*" >> "$LOG"; }
@@ -75,12 +77,14 @@ echo "已替换 $n 个文件"
 purge_webui
 
 # 4) 立刻重建规则（单次模式，不重启刷新循环）
-# 4.0) 清掉多余侦察进程：pid 文件只认一个，多出来的会和它抢同一批状态文件
+# 4.0) 代码已换，侦察进程必须整体重启。旧写法只杀「多余的」、保留 pid 文件里那个，
+# 但它跑的是替换前的脚本，v1.6.4 起还会继续往旧路径写状态文件，把根目录重新写脏。
 dp=$(cat /data/local/tmp/ccb-detect.pid 2>/dev/null)
+[ -n "$dp" ] && kill -9 "$dp" 2>/dev/null
 for p in $(ps -A -o PID,ARGS 2>/dev/null | awk '/detect[.]sh/ && $2 != "awk" {print $1}'); do
-  [ "$p" = "$dp" ] && continue
   kill -9 "$p" 2>/dev/null
 done
+rm -f /data/local/tmp/ccb-detect.pid
 # 4.0b) 极老版本（≤v1.4.2）留过常驻音量监听，顺手收掉
 for p in $(ps -A -o PID,ARGS 2>/dev/null | awk '/ccb-volkey[.]sh/ && $2 != "awk" {print $1}'); do
   kill -9 "$p" 2>/dev/null
@@ -88,6 +92,13 @@ done
 rm -f /data/local/tmp/ccb-volkey.pid /data/local/tmp/ccb-volkey.fifo
 CCB_NO_LOOP=1 sh "$M/service.sh" >/dev/null 2>&1
 rc=$?
+
+# 4.0c) 迁移已完成（新目录里有 status 才算成功），此时常驻进程都是新代码、只写新目录，
+# 把旧路径的残留清干净，根目录不留 ccb-* 文件。迁移失败时不清，避免丢数据。
+if [ -s /data/adb/coloros-cloud-block/status ]; then
+  rm -f /data/adb/ccb-* /data/adb/ccb.conf.lf /data/adb/ccb.guard.cfg /data/adb/ccb.log /data/adb/ccb.log.1
+  rm -rf /data/adb/ccb-detect.lock
+fi
 
 # 4.1) 守护进程跑的是启动时那份脚本，替换后要重启一次才用上新逻辑
 GPID_F=/data/local/tmp/ccb-sentinel.pid
@@ -116,7 +127,7 @@ fi
 log "热加载完成：替换 $n 个文件，service.sh 退出码 $rc"
 
 echo "版本：$(grep '^version=' "$M/module.prop" 2>/dev/null)"
-echo "状态：$(tr '\n' ' ' < /data/adb/ccb-status 2>/dev/null)"
+echo "状态：$(tr '\n' ' ' < /data/adb/coloros-cloud-block/status 2>/dev/null)"
 echo "出站规则：$(iptables -S ccb_out 2>/dev/null | grep -cE -- '-j (DROP|REJECT)') 条 / 侦察链跳转：$(iptables -S ccb_out 2>/dev/null | grep -c -- '-j ccb_detect')"
 echo "侦察进程：$(ps -A -o ARGS 2>/dev/null | grep -c 'detect[.]sh')"
 gpid=$(cat /data/local/tmp/ccb-sentinel.pid 2>/dev/null)

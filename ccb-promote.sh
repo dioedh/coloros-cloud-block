@@ -5,11 +5,11 @@ ipw() { c=$1; shift; "$c" -w 5 "$@" 2>/dev/null; rc=$?; if [ "$rc" = 4 ]; then s
 # 把候选表里的 IP 写进追加名单并立即生效：sh ccb-promote.sh <IP> [IP...]
 MODDIR=${0%/*}
 [ "$MODDIR" = "$0" ] && MODDIR=/data/adb/modules/coloros-cloud-block
-EXTRA=/data/adb/ccb-extra
-EXTRA_T=/data/adb/ccb-extra.ts
-CAND=/data/adb/ccb-candidates.tsv
-IPF=/data/adb/ccb-ips
-LOG=/data/adb/ccb.log
+EXTRA=/data/adb/coloros-cloud-block/extra
+EXTRA_T=/data/adb/coloros-cloud-block/extra.ts
+CAND=/data/adb/coloros-cloud-block/candidates.tsv
+IPF=/data/adb/coloros-cloud-block/ips
+LOG=/data/adb/coloros-cloud-block/log
 
 [ $# -eq 0 ] && { echo "用法: sh ccb-promote.sh <IP> [IP...]"; exit 1; }
 

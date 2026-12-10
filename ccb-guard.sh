@@ -5,12 +5,12 @@ ipw() { c=$1; shift; "$c" -w 5 "$@" 2>/dev/null; rc=$?; if [ "$rc" = 4 ]; then s
 # 守护：刷新循环/侦察进程失活或链跳转丢失时，调用 service.sh 重建（不重启手机）
 MODDIR=${0%/*}
 [ "$MODDIR" = "$0" ] && MODDIR=/data/adb/modules/coloros-cloud-block
-LOG=/data/adb/ccb.log
+LOG=/data/adb/coloros-cloud-block/log
 GPID=/data/local/tmp/ccb-sentinel.pid
 PIDF=/data/local/tmp/ccb-refresh.pid
 DPID=/data/local/tmp/ccb-detect.pid
-GCFG=/data/adb/ccb.guard.cfg
-IPF=/data/adb/ccb-ips
+GCFG=/data/adb/coloros-cloud-block/guard.cfg
+IPF=/data/adb/coloros-cloud-block/ips
 
 log() { echo "$(date '+%F %T') [guard] $*" >> "$LOG"; }
 

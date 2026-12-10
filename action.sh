@@ -6,8 +6,8 @@ ipw() { c=$1; shift; "$c" -w 5 "$@" 2>/dev/null; rc=$?; if [ "$rc" = 4 ]; then s
 MODDIR=${0%/*}
 [ "$MODDIR" = "$0" ] && MODDIR=/data/adb/modules/coloros-cloud-block
 [ -f "$MODDIR/config.conf" ] && . "$MODDIR/config.conf"
-LOG=/data/adb/ccb.log
-STAT=/data/adb/ccb-status
+LOG=/data/adb/coloros-cloud-block/log
+STAT=/data/adb/coloros-cloud-block/status
 PIDF=/data/local/tmp/ccb-refresh.pid
 
 # v1.2.11：REPO_OPEN=1 时点「操作」直接打开仓库页（宣传入口）
@@ -20,7 +20,7 @@ fi
 
 # v1.4.3：音量键跳转对齐 GitHub 加速模块的实现——不常驻监听，点「操作」时才读一次按键
 JUMP_URL=${JUMP_URL:-https://github.com/dioedh?tab=repositories}
-PROMO_FLAG=/data/adb/ccb-promo
+PROMO_FLAG=/data/adb/coloros-cloud-block/promo
 promo_state() {
   v=$(cat "$PROMO_FLAG" 2>/dev/null)
   case "$v" in 0|off|no) printf 0 ;; *) printf 1 ;; esac
@@ -102,7 +102,7 @@ echo "=== 命中计数（前 5） ==="
 ipw iptables -nvL ccb_out 2>/dev/null | awk '$1 ~ /^[0-9]+$/ && $2 ~ /^[0-9]+$/ && ($1+$2) > 0 {print}' | head -5
 
 echo "=== 上传候选（最近 10 条） ==="
-CAND=/data/adb/ccb-candidates.tsv
+CAND=/data/adb/coloros-cloud-block/candidates.tsv
 if [ -f "$CAND" ]; then
   echo "候选总数: $(wc -l < "$CAND")"
   awk -F'|' '{print "  "$2" "$3" -> "$4":"$5"/"$6" 上传"$7"B 命中"$8}' "$CAND" | tail -n 10
@@ -112,7 +112,7 @@ fi
 echo "  确认拦截: su -c 'sh /data/adb/modules/coloros-cloud-block/ccb-promote.sh <IP>'"
 
 echo "=== 新包首次联网（v1.2.2） ==="
-NP=/data/adb/ccb-newpkgs.tsv
+NP=/data/adb/coloros-cloud-block/newpkgs.tsv
 if [ -f "$NP" ]; then
   echo "观察中: $(wc -l < "$NP") 条"
   awk -F'|' '{printf "  %s(%s) 发现=%s 首次联网=%s %s:%s\n", $2, $1, $3, $4, $5, $6}' "$NP" | tail -n 5

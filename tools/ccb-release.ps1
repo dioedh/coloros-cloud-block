@@ -42,18 +42,21 @@ if (-not $NoHotload) {
 # ---- 3. 自检结论（跳过热加载时现场再跑一遍）----
 if ($NoHotload) {
   Write-Host "`n===== 3/3 全量自检 =====" -ForegroundColor Cyan
-  $vargs = @{ Mode = 'full' }
+  $det = Join-Path $here 'tools\detect-all.ps1'
+  if (-not (Test-Path -LiteralPath $det)) { throw "缺少 tools\detect-all.ps1" }
+  $vargs = @{ Mode = 'full'; NoStatic = $true }
   if ($Serial) { $vargs.Serial = $Serial }
   $t = @()
-  & (Join-Path $here 'ccb-verify.ps1') @vargs 2>&1 | Tee-Object -Variable t | Out-Host
+  & $det @vargs 2>&1 | Tee-Object -Variable t | Out-Host
   $log = $t
 }
 
-$line = @($log | Select-String -Pattern '结果: PASS=(\d+) FAIL=(\d+)' | Select-Object -Last 1)
+$line = @($log | Select-String -Pattern 'OK=(\d+)\s+WARN=(\d+)\s+FAIL=(\d+)' | Select-Object -Last 1)
 if ($line.Count -eq 0) { throw "自检输出里找不到结果行，判定为失败" }
-$pass = [int]$line[0].Matches[0].Groups[1].Value
-$fail = [int]$line[0].Matches[0].Groups[2].Value
-if ($fail -ne 0) { throw "全量自检未通过：PASS=$pass FAIL=$fail（未交付）" }
+$ok = [int]$line[0].Matches[0].Groups[1].Value
+$warn = [int]$line[0].Matches[0].Groups[2].Value
+$fail = [int]$line[0].Matches[0].Groups[3].Value
+if ($fail -ne 0) { throw "全量自检未通过：OK=$ok WARN=$warn FAIL=$fail（未交付）" }
 
 # ---- 交付说明 ----
 $size = (Get-Item -LiteralPath $zip).Length
@@ -65,5 +68,5 @@ Write-Host "包：$zip"
 Write-Host ("大小：{0:N0} 字节" -f $size)
 Write-Host "md5：$md5"
 Write-Host "sha256：$sha"
-Write-Host "自检：PASS=$pass FAIL=$fail"
+Write-Host "自检：OK=$ok WARN=$warn FAIL=$fail"
 Write-Host "说明：本地包待确认，未推 GitHub"

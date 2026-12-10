@@ -42,23 +42,52 @@ jump_unique() {
 MODDIR=${0%/*}
 [ "$MODDIR" = "$0" ] && MODDIR=/data/adb/modules/coloros-cloud-block
 CFG="$MODDIR/config.conf"
-CLEAN=/data/adb/ccb.conf.lf
-LOG=/data/adb/ccb.log
-IPF=/data/adb/ccb-ips
-DYN=/data/adb/ccb-dyn
-DYN_N=/data/adb/ccb-dyn.new
-DYN_CUR=/data/adb/ccb-dyn.cur
-EXTRA=/data/adb/ccb-extra
-EXTRA_T=/data/adb/ccb-extra.ts
-DOH=/data/adb/ccb-doh.tmp
+CLEAN=/data/adb/coloros-cloud-block/conf.lf
+LOG=/data/adb/coloros-cloud-block/log
+IPF=/data/adb/coloros-cloud-block/ips
+DYN=/data/adb/coloros-cloud-block/dyn
+DYN_N=/data/adb/coloros-cloud-block/dyn.new
+DYN_CUR=/data/adb/coloros-cloud-block/dyn.cur
+EXTRA=/data/adb/coloros-cloud-block/extra
+EXTRA_T=/data/adb/coloros-cloud-block/extra.ts
+DOH=/data/adb/coloros-cloud-block/doh.tmp
 DPID=/data/local/tmp/ccb-detect.pid
 GPID=/data/local/tmp/ccb-sentinel.pid
 VPID=/data/local/tmp/ccb-volkey.pid
-STAT=/data/adb/ccb-status
+STAT=/data/adb/coloros-cloud-block/status
 PIDF=/data/local/tmp/ccb-refresh.pid
 BBNS=/data/adb/magisk/busybox
-V6ALARM=/data/adb/ccb-v6-alarm
-UIDMISS=/data/adb/ccb-uid-miss
+V6ALARM=/data/adb/coloros-cloud-block/v6-alarm
+UIDMISS=/data/adb/coloros-cloud-block/uid-miss
+CCBD=/data/adb/coloros-cloud-block
+
+# v1.6.4：状态数据从 /data/adb 根目录收进模块专属目录。
+# 同分区 mv 就是 rename，逐个原子，不会出现半文件；新文件已存在且非空时以新为准，只清旧的。
+# 幂等：平时没有旧文件，整段空转，不产生任何写入。
+migrate_data() {
+  mkdir -p "$CCBD" 2>/dev/null || return 0
+  for f in /data/adb/ccb-* /data/adb/ccb.conf.lf /data/adb/ccb.guard.cfg /data/adb/ccb.log /data/adb/ccb.log.1; do
+    [ -f "$f" ] || continue
+    b=${f##*/}
+    case "$b" in
+      ccb.conf.lf)   t=conf.lf ;;
+      ccb.guard.cfg) t=guard.cfg ;;
+      ccb.log)       t=log ;;
+      ccb.log.1)     t=log.1 ;;
+      ccb-*)         t=${b#ccb-} ;;
+      *)             continue ;;
+    esac
+    if [ -s "$CCBD/$t" ]; then rm -f "$f" 2>/dev/null; else mv -f "$f" "$CCBD/$t" 2>/dev/null; fi
+  done
+  if [ -d /data/adb/ccb-detect.lock ]; then
+    if [ -d "$CCBD/detect.lock" ]; then rm -rf /data/adb/ccb-detect.lock; else mv /data/adb/ccb-detect.lock "$CCBD/detect.lock" 2>/dev/null; fi
+  fi
+  for f in "$CCBD"/*; do
+    [ -f "$f" ] && chmod 644 "$f" 2>/dev/null
+    [ -d "$f" ] && chmod 755 "$f" 2>/dev/null
+  done
+}
+migrate_data
 
 CO=ccb_out
 CI=ccb_in
@@ -206,7 +235,7 @@ skip_ip() {
 }
 
 # 追加名单过期裁剪（v1.2.8）：DETECT_PROMOTE_TTL_DAYS 天没有流量命中的 IP 自动移出名单，
-# 时间戳由 detect.sh 每轮刷新到 /data/adb/ccb-extra.ts。没有时间戳的老条目按「现在」起算。
+# 时间戳由 detect.sh 每轮刷新到 /data/adb/coloros-cloud-block/extra.ts。没有时间戳的老条目按「现在」起算。
 prune_extra() {
   [ -f "$EXTRA" ] || { rm -f "$EXTRA_T"; return 0; }
   ttl_=${DETECT_PROMOTE_TTL_DAYS:-30}
@@ -391,12 +420,12 @@ apply_uid_rules() {
     _pres="$_pres$p=$_pu "
   done
   # 包名解析结果与失败清单，供自检读取
-  printf '%s\n' "$_pres" > /data/adb/ccb-pkg-res 2>/dev/null
-  chmod 644 /data/adb/ccb-pkg-res 2>/dev/null
-  _pprev=$(cat /data/adb/ccb-pkg-miss 2>/dev/null)
+  printf '%s\n' "$_pres" > /data/adb/coloros-cloud-block/pkg-res 2>/dev/null
+  chmod 644 /data/adb/coloros-cloud-block/pkg-res 2>/dev/null
+  _pprev=$(cat /data/adb/coloros-cloud-block/pkg-miss 2>/dev/null)
   if [ "$_pmiss" != "$_pprev" ]; then
-    echo "$_pmiss" > /data/adb/ccb-pkg-miss 2>/dev/null
-    chmod 644 /data/adb/ccb-pkg-miss 2>/dev/null
+    echo "$_pmiss" > /data/adb/coloros-cloud-block/pkg-miss 2>/dev/null
+    chmod 644 /data/adb/coloros-cloud-block/pkg-miss 2>/dev/null
     [ -n "$_pmiss" ] && log "[pkg] 配置的包名$_pmiss 在本机包表里不存在，断网规则不会生效"
     [ -z "$_pmiss" ] && log "[pkg] 包名全部解析成功：$_pres"
   fi
@@ -539,20 +568,20 @@ apply_rules() {
   v4=0; v6=0
   # 整包放行（v1.5.23）：按 uid 跳过全部 IP 拦截，必须排在 REJECT 之前
   # v1.5.24：v6 链同样要放行，否则 v6 拦截一旦真正生效，天气等业务会被连带断掉
-  : > /data/adb/ccb-allow-uids 2>/dev/null
+  : > /data/adb/coloros-cloud-block/allow-uids 2>/dev/null
   aun=0
   for au in $ALLOW_UIDS; do
     case "$au" in ''|*[!0-9]*) continue ;; esac
     if ipw iptables -A $CO -m owner --uid-owner "$au" -j RETURN 2>/dev/null; then
       aun=$((aun+1))
-      echo "$au" >> /data/adb/ccb-allow-uids
+      echo "$au" >> /data/adb/coloros-cloud-block/allow-uids
     fi
     [ "$v6on_now" = y ] && ipw ip6tables -A $C6O -m owner --uid-owner "$au" -j RETURN 2>/dev/null
   done
-  [ "$aun" -gt 0 ] && chmod 644 /data/adb/ccb-allow-uids 2>/dev/null
+  [ "$aun" -gt 0 ] && chmod 644 /data/adb/coloros-cloud-block/allow-uids 2>/dev/null
   # 业务放行（v1.5.23）：uid+IP 白名单必须排在 IP 拦截之前，
   # 否则 REJECT 先命中，后面的放行规则永远轮不到（旧版把放行链挂在链尾，形同虚设）
-  : > /data/adb/ccb-allow-ips 2>/dev/null
+  : > /data/adb/coloros-cloud-block/allow-ips 2>/dev/null
   an=0
   for kv in $ALLOW_UID_IPS; do
     case "$kv" in *:*) : ;; *) continue ;; esac
@@ -561,16 +590,16 @@ apply_rules() {
     is_v4 "$aip" || continue
     if ipw iptables -A $CO -m owner --uid-owner "$au" -d "$aip" -j RETURN 2>/dev/null; then
       an=$((an+1))
-      grep -qxF "$aip" /data/adb/ccb-allow-ips 2>/dev/null || echo "$aip" >> /data/adb/ccb-allow-ips
+      grep -qxF "$aip" /data/adb/coloros-cloud-block/allow-ips 2>/dev/null || echo "$aip" >> /data/adb/coloros-cloud-block/allow-ips
     fi
   done
-  [ "$an" -gt 0 ] && chmod 644 /data/adb/ccb-allow-ips 2>/dev/null
+  [ "$an" -gt 0 ] && chmod 644 /data/adb/coloros-cloud-block/allow-ips 2>/dev/null
   while IFS= read -r ip; do
     [ -z "$ip" ] && continue
     if is_v4 "$ip"; then
       ipw iptables -A $CO -d "$ip" $JT 2>/dev/null && v4=$((v4+1))
       # 白名单 IP：入站只放行已建立连接的响应，主动入站仍按源 IP 丢弃
-      grep -qxF "$ip" /data/adb/ccb-allow-ips 2>/dev/null && \
+      grep -qxF "$ip" /data/adb/coloros-cloud-block/allow-ips 2>/dev/null && \
         ipw iptables -A $CI -s "$ip" -m conntrack --ctstate ESTABLISHED,RELATED -j ACCEPT 2>/dev/null
       ipw iptables -A $CI -s "$ip" -j DROP 2>/dev/null
     elif is_v6 "$ip" && [ "$IPV6_ENABLE" = 1 ] && have6; then
@@ -649,15 +678,15 @@ health_summary() {
   if [ "$jo" != 1 ] || [ "$ji" != 1 ]; then hs=$((hs+1)); hd="$hd 跳转$jo/$ji"; fi
   ro=$(iptables -S $CO 2>/dev/null | grep -cE -- "-j (DROP|REJECT)"); ro=${ro:-0}
   if [ "$ro" -lt 1 ] 2>/dev/null; then hs=$((hs+1)); hd="$hd 出站规则为0"; fi
-  v6st=$(cat /data/adb/ccb-v6-alarm 2>/dev/null)
+  v6st=$(cat /data/adb/coloros-cloud-block/v6-alarm 2>/dev/null)
   if [ "$IPV6_ENABLE" = 1 ] && [ "$IPV6_DOH" = 1 ] && have6; then
     [ "$v6st" = down ] && { hs=$((hs+1)); hd="$hd DoH全失败"; }
   elif [ "$v6st" != na ]; then
-    echo na > /data/adb/ccb-v6-alarm 2>/dev/null
+    echo na > /data/adb/coloros-cloud-block/v6-alarm 2>/dev/null
   fi
-  um=$(cat /data/adb/ccb-uid-miss 2>/dev/null)
+  um=$(cat /data/adb/coloros-cloud-block/uid-miss 2>/dev/null)
   [ -n "$um" ] && { hs=$((hs+1)); hd="$hd uid缺失:$um"; }
-  pm=$(cat /data/adb/ccb-pkg-miss 2>/dev/null)
+  pm=$(cat /data/adb/coloros-cloud-block/pkg-miss 2>/dev/null)
   [ -n "$pm" ] && { hs=$((hs+1)); hd="$hd 包名缺失:$pm"; }
   if [ "$hs" -eq 0 ]; then
     log "[health] 自检通过：iptables=$be 出站=${ro} 跳转=${jo}/${ji} 按uid=${u:-0} v6=${v6a:-0} 动态=${dyn_total:-0}"

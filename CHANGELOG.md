@@ -1,5 +1,18 @@
 # 更新记录
 
+## v1.6.5（2026-12-10）
+
+- 检测套件按骨架基线 `dioedh/magisk-module-baseline` 重做：删掉设备端 `ccb-check.sh` 与薄壳 `ccb-verify.ps1`，改为本地 `tools/detect-all.ps1`，静态结构直接调骨架 `tools/check.ps1`，运行态经 adb 直查。
+- 检测覆盖面扩到十段：环境设备、静态结构、代码层死代码与编码卫生、安装一致性、本地与设备文件 MD5、进程、内核规则、状态日志、操作按钮、连通性实测。
+- 热加载与发版脚本的检测调用同步切到新脚本，判定改为 `OK/WARN/FAIL/SKIP` 计数。
+
+## v1.6.4（2026-12-08）
+
+- 状态数据从 `/data/adb` 根目录收进模块专属目录 `/data/adb/coloros-cloud-block/`：四十多个 `ccb-*` 文件改为 `ips`、`status`、`log`、`dyn`、`pkgmap` 等名字，根目录不再堆一片文件。数据仍在模块目录之外，Magisk 升级替换模块目录时不会丢。
+- 升级自动迁移：`service.sh` 启动时先把旧路径文件搬进新目录（同分区 `mv` 即 rename，逐个原子），新文件已存在且非空时以新为准、只清旧的；重复执行无副作用。首次加载即完成，不需要手动搬。
+- 卸载改为整目录删除 `rm -rf /data/adb/coloros-cloud-block`，并兜底清理老版本留在根目录的散落文件。
+- 检测套件新增两项断言：数据目录存在、根目录无旧状态残留。检测项 61 → 63。
+
 ## v1.6.3（2026-12-08）
 
 - 打包接入模块基线工具链：新增 `build.ps1`，打包前先跑 `dioedh/magisk-module-baseline` 的 `tools/check.ps1` 静态检查（module.prop 字段与版本分段、安装器模式、CRLF/BOM），通过后再调 `build.py` 出包。打包器仍只有 `build.py` 一份，本地与 CI 产物保持一致。

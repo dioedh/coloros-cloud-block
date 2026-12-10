@@ -47,31 +47,31 @@ jump_unique() {
 # 上传目标侦察：只采样 socket 表并计数，不新增任何 DROP
 MODDIR=${0%/*}
 [ "$MODDIR" = "$0" ] && MODDIR=/data/adb/modules/coloros-cloud-block
-CFG=/data/adb/ccb-detect.cfg
-LOG=/data/adb/ccb.log
-CAND=/data/adb/ccb-candidates.tsv
-IPF=/data/adb/ccb-ips
-EXTRA=/data/adb/ccb-extra
-EXTRA_T=/data/adb/ccb-extra.ts
-PLIST=/data/adb/ccb-promote.tmp
+CFG=/data/adb/coloros-cloud-block/detect.cfg
+LOG=/data/adb/coloros-cloud-block/log
+CAND=/data/adb/coloros-cloud-block/candidates.tsv
+IPF=/data/adb/coloros-cloud-block/ips
+EXTRA=/data/adb/coloros-cloud-block/extra
+EXTRA_T=/data/adb/coloros-cloud-block/extra.ts
+PLIST=/data/adb/coloros-cloud-block/promote.tmp
 DPID=/data/local/tmp/ccb-detect.pid
 GPID=/data/local/tmp/ccb-sentinel.pid
-UIDC=/data/adb/ccb-detect-uids
+UIDC=/data/adb/coloros-cloud-block/detect-uids
 # v1.5.21：这是必留的监视清单，不是临时文件，改名去掉 .tmp（检测项按 *.tmp 判残留，长期误报）。
-rm -f /data/adb/ccb-watch.tmp 2>/dev/null
-WATCH=/data/adb/ccb-watch
-OBS=/data/adb/ccb-detect.obs
-RAW=/data/adb/ccb-detect.raw
-CTR=/data/adb/ccb-detect.ctr
-CNT=/data/adb/ccb-detect.counters
-CTR6=/data/adb/ccb-detect.ctr6
-CNT6=/data/adb/ccb-detect.counters6
-SYNC=/data/adb/ccb-detect.keys
-LOCKD=/data/adb/ccb-detect.lock
-PKMAP=/data/adb/ccb-pkgmap
-PNEW=/data/adb/ccb-pkgmap.prev
-NPMAP=/data/adb/ccb-newpkgs.tsv
-NEWK=/data/adb/ccb-newpkg.k
+rm -f /data/adb/coloros-cloud-block/watch.tmp 2>/dev/null
+WATCH=/data/adb/coloros-cloud-block/watch
+OBS=/data/adb/coloros-cloud-block/detect.obs
+RAW=/data/adb/coloros-cloud-block/detect.raw
+CTR=/data/adb/coloros-cloud-block/detect.ctr
+CNT=/data/adb/coloros-cloud-block/detect.counters
+CTR6=/data/adb/coloros-cloud-block/detect.ctr6
+CNT6=/data/adb/coloros-cloud-block/detect.counters6
+SYNC=/data/adb/coloros-cloud-block/detect.keys
+LOCKD=/data/adb/coloros-cloud-block/detect.lock
+PKMAP=/data/adb/coloros-cloud-block/pkgmap
+PNEW=/data/adb/coloros-cloud-block/pkgmap.prev
+NPMAP=/data/adb/coloros-cloud-block/newpkgs.tsv
+NEWK=/data/adb/coloros-cloud-block/newpkg.k
 BBNS=/data/adb/magisk/busybox
 
 log() { echo "$(date '+%F %T') [detect] $*" >> "$LOG"; }

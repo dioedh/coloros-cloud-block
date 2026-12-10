@@ -90,13 +90,11 @@ if ($Rollback) {
 }
 
 if (-not $NoCheck) {
-  $ts = Join-Path $here 'ccb-check.sh'
-  if (-not (Test-Path -LiteralPath $ts)) { throw "缺少 ccb-check.sh（要和 ccb-hotload.ps1 放在同一目录）" }
-  $tsSend = Join-Path $here 'ccb-check.send.sh'
-  [IO.File]::WriteAllText($tsSend, (([IO.File]::ReadAllText($ts)) -replace "`r`n", "`n"), $enc)
-  Adb @('push', $tsSend, '/data/local/tmp/ccb-check.sh') | Out-Null
+  # 自检统一走 tools\detect-all.ps1（按骨架基线范式）。热加载后只需验运行态，静态层已在打包时验过。
+  $det = Join-Path $here 'tools\detect-all.ps1'
+  if (-not (Test-Path -LiteralPath $det)) { throw "缺少 tools\detect-all.ps1" }
   Write-Host "`n===== 模块自检（$Mode）=====" -ForegroundColor Cyan
-  Su "sh /data/local/tmp/ccb-check.sh $Mode" 2>&1 | ForEach-Object { Write-Host $_ }
+  & $det -Serial $Serial -Mode $Mode -NoStatic 2>&1 | ForEach-Object { Write-Host $_ }
   if ($LASTEXITCODE -ne 0) { Write-Host "自检有 FAIL 项，见上" -ForegroundColor Red }
 }
 

@@ -73,14 +73,14 @@ META-INF/…       安装入口
 - 每 `DETECT_INTERVAL`（默认 60）秒采样一次 `ss -tnp` 和 `ss -unap`，按 pid 归到 uid，只看 `DETECT_UIDS` 与 `DETECT_PKGS` 里的应用
 - 目标不在静态表、动态表、追加名单里，且不是私有地址、不是 DNS（53 端口），才记成候选
 - 仓库入口：`config.conf` 里 `REPO_OPEN=1` 时，点面具里的「操作」按钮直接用浏览器打开 `REPO_URL`；默认 0，按钮仍显示状态面板，仓库地址只在面板末尾作一行文字。
-- 候选写到 `/data/adb/ccb-candidates.tsv`，字段：首次见到时间、uid、包名、IP、端口、协议、累计上传字节、命中次数；端口/协议列固定写 `*`，key 只有 `uid + IP`
+- 候选写到 `/data/adb/coloros-cloud-block/candidates.tsv`，字段：首次见到时间、uid、包名、IP、端口、协议、累计上传字节、命中次数；端口/协议列固定写 `*`，key 只有 `uid + IP`
 - 每个候选在 `ccb_detect`（v4）/ `ccb6_detect`（v6）里挂一条 `-j RETURN` 计数规则，字节数从规则计数器读，规则挂在链尾，只计数不影响放行；按 `uid + 目的 IP` 匹配，同一个 IP 换多少端口都累计在一行，不会把字节摊薄
 - 候选上限 `DETECT_MAX`（默认 50）条计数规则，超过上限只登记不计数；`DETECT_TTL_DAYS`（默认 30）天没再出现就清掉，对应的计数规则同轮摘除
 - **自动晋升**：候选命中次数 ≥ `DETECT_PROMOTE_HITS`（默认 3）且累计上传 ≥ `DETECT_PROMOTE_BYTES`（默认 65536）时写进追加名单并重建规则，日志打 `[auto] 自动晋升 <IP>`。**默认关**（`DETECT_AUTOPROMOTE=0`）：晋升是整机按 IP 封，若该地址同时是别的应用共用的 CDN 节点会连带误伤；要开就写 1
-- **过期自清**：晋升过的 IP 有保鲜期，`DETECT_PROMOTE_TTL_DAYS`（默认 30，写 0 = 永不过期）天内没再往外连，下一次刷新时自动移出名单并删掉规则，日志记 `[extra] 过期移除 <IP>`；时间戳存在 `/data/adb/ccb-extra.ts`，由侦察每轮把仍在连的地址推到现在
-- 手动拦某个候选：`su -c 'sh /data/adb/modules/coloros-cloud-block/ccb-promote.sh 1.2.3.4'`，IP 写入 `/data/adb/ccb-extra`，立即重建规则；`action.sh` 里能看到候选列表
+- **过期自清**：晋升过的 IP 有保鲜期，`DETECT_PROMOTE_TTL_DAYS`（默认 30，写 0 = 永不过期）天内没再往外连，下一次刷新时自动移出名单并删掉规则，日志记 `[extra] 过期移除 <IP>`；时间戳存在 `/data/adb/coloros-cloud-block/extra.ts`，由侦察每轮把仍在连的地址推到现在
+- 手动拦某个候选：`su -c 'sh /data/adb/modules/coloros-cloud-block/ccb-promote.sh 1.2.3.4'`，IP 写入 `/data/adb/coloros-cloud-block/extra`，立即重建规则；`action.sh` 里能看到候选列表
 
-**侦察的边界**：只能拿到 IP、端口、uid 和上传字节，拿不到域名，也判断不了这个 IP 是不是共享 CDN。所以自动晋升的阈值（次数+字节）就是它的保险丝：偶发一次连接不会封，只有持续、且量够大的目标才会进名单。真封错了想立即撤销：把 IP 从 `/data/adb/ccb-extra` 删掉、再把它在 `/data/adb/ccb-candidates.tsv` 里的候选行一并删掉（否则下一轮侦察会因为候选还在、命中数够而把它重新升回来），然后跑一次 `service.sh`。嫌麻烦就直接让保鲜期处理——`DETECT_PROMOTE_TTL_DAYS` 天不活动自动出名单；临时完全不想被封，把 `DETECT_AUTOPROMOTE` 写 0。
+**侦察的边界**：只能拿到 IP、端口、uid 和上传字节，拿不到域名，也判断不了这个 IP 是不是共享 CDN。所以自动晋升的阈值（次数+字节）就是它的保险丝：偶发一次连接不会封，只有持续、且量够大的目标才会进名单。真封错了想立即撤销：把 IP 从 `/data/adb/coloros-cloud-block/extra` 删掉、再把它在 `/data/adb/coloros-cloud-block/candidates.tsv` 里的候选行一并删掉（否则下一轮侦察会因为候选还在、命中数够而把它重新升回来），然后跑一次 `service.sh`。嫌麻烦就直接让保鲜期处理——`DETECT_PROMOTE_TTL_DAYS` 天不活动自动出名单；临时完全不想被封，把 `DETECT_AUTOPROMOTE` 写 0。
 
 ## 守护
 
@@ -100,7 +100,7 @@ META-INF/…       安装入口
 原来的侦察只看 `DETECT_UIDS`／`DETECT_PKGS` 里的应用，新装的应用自己往外传，落在名单外就看不见。这一节补上这块：
 
 - 每轮采样读 `/data/system/packages.list` 重建包表，并把上一轮的包表留成 `.prev`；两轮比对里「上一轮没有」的包就算新出现
-- 新包写进 `/data/adb/ccb-newpkgs.tsv`，字段：uid、包名、发现时间、首次联网时间、首个目标 IP:端口/协议
+- 新包写进 `/data/adb/coloros-cloud-block/newpkgs.tsv`，字段：uid、包名、发现时间、首次联网时间、首个目标 IP:端口/协议
 - 同时把这个 uid 临时并进监视名单，观察 `NEWPKG_DAYS`（默认 7）天；期间它的第一个对外连接会记一条 `[newpkg] 首次联网` 日志，目标地址也进候选表
 - 超过观察窗口仍未联网的条目自动清掉，名单不会无限增长；`action.sh` 里能看到「观察中 N 条 + 最近 5 条」
 - 第一次运行没有上一轮包表，整机包都会像「新包」，所以基线建立那一轮不标记，从第二轮开始比对
@@ -115,7 +115,7 @@ META-INF/…       安装入口
 - 点面具里的「操作」按钮，状态面板末尾进入等键状态：**音量+ 打开 `JUMP_URL`**（默认作者仓库列表 `https://github.com/dioedh?tab=repositories`），**音量- 只打印链接不跳转**。
 - 只有点「操作」之后才读一次按键（`getevent -l` 取第一条 `KEY_VOLUMEUP/DOWN` 的按下事件），读完即退；不点按钮时音量键完全是系统默认行为，模块不读写 `/dev/input`。
 - 开关 `ST_KEYS`（config 第 11 节，默认 1）：写 0 后点「操作」不等键，直接打开模块主页 `REPO_URL`。
-- 跳转总开关：`sh action.sh promo off` 关掉跳转（点「操作」只显示状态），`sh action.sh promo on` 再开；状态记在 `/data/adb/ccb-promo`。
+- 跳转总开关：`sh action.sh promo off` 关掉跳转（点「操作」只显示状态），`sh action.sh promo on` 再开；状态记在 `/data/adb/coloros-cloud-block/promo`。
 - 直接开主页：`sh action.sh repo`；单独的等键入口：`sh action.sh rel`。
 - 自动化调用（热加载、测试脚本、adb）带 `CCB_NO_KEY=1` 会跳过等键，不会卡住；非交互环境（stdin 不是终端）同样自动跳过。
 - 按键设备不写死节点：同一台机的音量+ 会在不同 `event` 节点之间飘，按按键名匹配而不是按 `/dev/input/eventN` 匹配。
@@ -131,7 +131,7 @@ META-INF/…       安装入口
 3. 把本地 zip 交给使用者确认；确认后再把文件推到仓库，仓库的 CI 会按 `module.prop` 的 version 自动发 Release。
 4. 仓库 CI 只能重建包，跑不了设备自检；所以「先本地自检通过、再推仓库」这一步只能由维护者保证。
 
-配套脚本：`ccb-hotload.ps1`（只热加载 + 轻量体检）、`ccb-hotload.ps1 -Mode full`（热加载 + 全量自检）、`ccb-check.sh quick`（设备端体检，约 11 秒）、`ccb-check.sh full`（设备端全量断言，约 4 分钟，含守护与 v6 专项）。全量跑之前会把动态表、追加名单、候选表、新包表备份到 `/data/local/tmp/ccb-test-bak`，跑完原样还原，测试不在设备上留副作用。
+配套脚本：`ccb-hotload.ps1`（只热加载 + 运行态体检）、`ccb-hotload.ps1 -Mode full`（热加载 + 全面检测）、`tools\detect-all.ps1`（全面检测本体：骨架静态结构、安装一致性、本地与设备文件 MD5、进程、内核规则、状态日志、代码层死代码与编码卫生）、`tools\detect-all.ps1 -Mode full`（再加连通性实测）、`tools\detect-all.ps1 -StaticOnly`（设备离线时只跑本地静态层）。检测以只读为主，唯一改动是操作按钮的跳转开关，测完还原原值。
 
 ## 已知局限
 

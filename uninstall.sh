@@ -3,7 +3,7 @@
 ipw() { c=$1; shift; "$c" -w 5 "$@" 2>/dev/null; rc=$?; if [ "$rc" = 4 ]; then sleep 1; "$c" -w 5 "$@" 2>/dev/null; rc=$?; fi; return $rc; }
 
 # 卸载：摘链、删链、停刷新、清残留
-LOG=/data/adb/ccb.log
+LOG=/data/adb/coloros-cloud-block/log
 PIDF=/data/local/tmp/ccb-refresh.pid
 
 # 先停刷新循环，连它的 sleep 子进程一起收掉
@@ -65,6 +65,10 @@ if command -v ip6tables >/dev/null 2>&1; then
   ipw ip6tables -F ccb_uid 2>/dev/null; ipw ip6tables -X ccb_uid 2>/dev/null
 fi
 
+# v1.6.4 起状态数据集中在模块专属目录，整目录删除即可，不再逐个列举
+echo "coloros-cloud-block 已卸载，规则已清理" >> "$LOG" 2>/dev/null
+rm -rf /data/adb/coloros-cloud-block
+# 兜底：老版本留在 /data/adb 根目录的散落文件一并清掉
+rm -f /data/adb/ccb-* /data/adb/ccb.conf.lf /data/adb/ccb.guard.cfg /data/adb/ccb.log /data/adb/ccb.log.1
 rm -rf /data/adb/ccb-detect.lock
-rm -f /data/adb/ccb-ips /data/adb/ccb-status /data/adb/ccb.conf.lf /data/adb/ccb-dyn /data/adb/ccb-dyn.new /data/adb/ccb-dyn.cur /data/adb/ccb-extra /data/adb/ccb-candidates.tsv /data/adb/ccb-detect.pid /data/adb/ccb-detect-uids /data/adb/ccb-watch.tmp /data/adb/ccb-detect.obs /data/adb/ccb-detect.raw /data/adb/ccb-detect.ctr /data/adb/ccb-detect.counters /data/adb/ccb-pkgmap /data/adb/ccb-newpkgs.tsv /data/adb/ccb-pkgmap.prev /data/adb/ccb-newpkg.k /data/adb/ccb-pkgmap.k /data/adb/ccb-pkgmap.prev.k /data/adb/ccb-promote.tmp /data/adb/ccb-doh.tmp /data/adb/ccb-detect.ctr6 /data/adb/ccb-detect.counters6 /data/adb/ccb-detect.keys /data/adb/ccb-extra.ts /data/adb/ccb-extra.ts.n /data/adb/ccb-extra.k /data/adb/ccb-extra.ts.k /data/adb/ccb.guard.cfg "$PIDF" "/data/local/tmp/ccb-detect.pid" "$GPID" /data/local/tmp/ccb-snap.pid /data/local/tmp/ccb-volkey.pid /data/local/tmp/ccb-volkey.fifo /data/adb/ccb-v6-fails /data/adb/ccb-v6-fails.tmp /data/adb/ccb-v6-round /data/adb/ccb-v6-alarm /data/adb/ccb-v6-stop /data/adb/ccb-v6-failn /data/adb/ccb-pkg-res /data/adb/ccb-pkg-miss /data/adb/ccb-uid-miss
-echo "coloros-cloud-block 已卸载，规则已清理" >> "$LOG"
+rm -f "$PIDF" /data/local/tmp/ccb-detect.pid "$GPID" /data/local/tmp/ccb-snap.pid /data/local/tmp/ccb-volkey.pid /data/local/tmp/ccb-volkey.fifo
