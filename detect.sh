@@ -104,6 +104,9 @@ skip_ip() {
     127.*|0.0.0.0|'') return 0 ;;
     ::|::1) return 0 ;;
     fe8*|fe9*|fea*|feb*|fc??:*|fd??:*|ff??:*) return 0 ;;
+    # 与 service.sh 同一口径：198.18.0.0/15 是 Clash/mihomo 的 fake-ip 池，不是真目标，
+    # 混进候选表会灌满 candidates.tsv 并让规则数虚高。
+    198.18.*|198.19.*) return 0 ;;
   esac
   echo "$1" | grep -Eq '^10[.]|^192[.]168[.]|^169[.]254[.]|^172[.](1[6-9]|2[0-9]|3[01])[.]|^100[.](6[4-9]|[7-9][0-9]|1[01][0-9]|12[0-7])[.]' && return 0
   return 1
@@ -136,6 +139,12 @@ watch_uids() {
     done < "$NPMAP"
   fi
   sort -u "$WATCH" -o "$WATCH"
+  # 采样排除名单（v1.6.7）：用户自己的节点池/代理工具不是云控，混进来会刷满候选表
+  if [ -n "${DETECT_SKIP_UIDS:-}" ]; then
+    for su in $DETECT_SKIP_UIDS; do
+      awk -v s="$su" '$1 != s' "$WATCH" > "$WATCH.t" 2>/dev/null && mv "$WATCH.t" "$WATCH"
+    done
+  fi
 }
 
 # 包名 → uid，读权威包表。pm list packages -U 对 platform 共享 uid 的包（如
@@ -304,7 +313,8 @@ counters() {
 
 merge_and_add() {
   now=$(date +%s)
-  ttl=$(( ${DETECT_TTL_DAYS:-30} * 86400 ))
+  # 与其它数值项统一走 cfg_num 兜底：写错成非数字时 `$(())` 会直接报错中断整轮采样
+  ttl=$(( $(cfg_num "${DETECT_TTL_DAYS:-30}" 30 1) * 86400 ))
   max=$(cfg_num "${DETECT_MAX:-50}" 50 1)
   # 观测集合按 uid|ip 去重（端口不再参与 key）
   awk 'BEGIN{sep="|"} {print $1 sep $2}' "$OBS" 2>/dev/null | sort -u > "$SYNC"
@@ -443,6 +453,13 @@ guard_keepalive() {
     return 0
   fi
   [ -n "$p" ] && kill -9 "$p" 2>/dev/null
+  # 与 service.sh 的补位竞争：热加载时两边同时发现「守护死了」会各拉一个，留下两个 guard。
+  # 先让出 2 秒再看一眼，如果对方已经拉起来就收手。
+  sleep 2
+  p=$(cat "$GPID" 2>/dev/null)
+  if [ -n "$p" ] && kill -0 "$p" 2>/dev/null && tr '\0' ' ' < "/proc/$p/cmdline" 2>/dev/null | grep -q 'ccb-guard\.sh'; then
+    return 0
+  fi
   : > "$GPID"
   setsid sh "$MODDIR/ccb-guard.sh" >/dev/null 2>&1 &
   sleep 1

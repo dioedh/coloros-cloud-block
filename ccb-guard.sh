@@ -36,6 +36,21 @@ chain_ok() {
   return 0
 }
 
+# 单实例闸：热加载时 service.sh 与 detect.sh 可能同时补位，这里按 pid 大小定唯一存活者
+# （pid 小的视为更早实例，后启动的直接退出；更晚的实例被先启动的收掉），保证只剩一个守护。
+for d in /proc/[0-9]*; do
+  p=${d#/proc/}
+  [ "$p" = "$$" ] && continue
+  case "$(cat "$d/cmdline" 2>/dev/null | tr '\0' ' ')" in
+    *"$MODDIR/ccb-guard.sh"*)
+      if [ "$p" -lt "$$" ] 2>/dev/null; then
+        exit 0
+      fi
+      kill -9 "$p" 2>/dev/null
+      ;;
+  esac
+done
+
 echo $$ > "$GPID"
 log "守护启动 pid=$$"
 

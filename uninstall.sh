@@ -34,11 +34,13 @@ if [ -f "$GPID" ]; then
 fi
 
 # 兜底：pid 文件可能被系统清理或删掉，按 cmdline 把本模块残留进程扫干净
-# （它自己 $$ 要排除，否则会把自己的卸载流程杀掉）
+# （它自己 $$ 与父 shell 要排除，否则会把正在执行卸载的父进程杀掉，卸载流程中断在半路）
+ppid=$(awk '{print $4}' "/proc/$$/stat" 2>/dev/null)
 for d in /proc/[0-9]*; do
   p=${d#/proc/}
   [ "$p" = "$$" ] && continue
-  cat "$d/cmdline" 2>/dev/null | tr '\0' ' ' | grep -q 'coloros-cloud-block' || continue
+  [ -n "$ppid" ] && [ "$p" = "$ppid" ] && continue
+  cat "$d/cmdline" 2>/dev/null | tr '\0' ' ' | grep -q '/data/adb/modules/coloros-cloud-block/' || continue
   kill -9 "$p" 2>/dev/null
 done
 

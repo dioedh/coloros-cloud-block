@@ -1,6 +1,6 @@
 # coloros-cloud-block · 一键打包
-# 静态检查直接调模块基线的 check.ps1（真源：dioedh/magisk-module-baseline），
-# 打包仍走 build.py —— 保持单一打包器，本地包与 CI 产物逐字节一致、可复现。
+# 静态检查直接调模块基线的 check.ps1（真源：dioedh/root-module-baseline 单仓多模块），
+# 打包走 build.py —— 本地包与 CI 产物同一套排除表与权限位，产物落 dist/ 并附 .sha256。
 # 版本号不在这里自动递增：CI 用的是 build.py，若本地自动 bump 会出现「同一提交、两个版本号」。
 # 用法：.\build.ps1             检查 + 打包
 #      .\build.ps1 -NoCheck    只打包

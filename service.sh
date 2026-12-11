@@ -41,6 +41,11 @@ jump_unique() {
 
 MODDIR=${0%/*}
 [ "$MODDIR" = "$0" ] && MODDIR=/data/adb/modules/coloros-cloud-block
+# 生命周期打点（模块基线 tools/verify.ps1 读 run/svc.start 与 svc.end 判断本次是否执行、退出码多少）
+RUN=$MODDIR/run
+mkdir -p "$RUN" 2>/dev/null
+echo "$(date +%s)" > "$RUN/svc.start" 2>/dev/null
+MARK_END() { echo "$(date +%s) ${1:-0}" > "$RUN/svc.end" 2>/dev/null; }
 CFG="$MODDIR/config.conf"
 CLEAN=/data/adb/coloros-cloud-block/conf.lf
 LOG=/data/adb/coloros-cloud-block/log
@@ -53,7 +58,6 @@ EXTRA_T=/data/adb/coloros-cloud-block/extra.ts
 DOH=/data/adb/coloros-cloud-block/doh.tmp
 DPID=/data/local/tmp/ccb-detect.pid
 GPID=/data/local/tmp/ccb-sentinel.pid
-VPID=/data/local/tmp/ccb-volkey.pid
 STAT=/data/adb/coloros-cloud-block/status
 PIDF=/data/local/tmp/ccb-refresh.pid
 BBNS=/data/adb/magisk/busybox
@@ -165,7 +169,11 @@ resolve() {
   u="${IPV4_DOH_URL:-https://dns.alidns.com/resolve}?name=$h&type=A"
   if doh_get "$u"; then
     doh_fail=0
-    grep -o '"type":1,"data":"[0-9.]*"' "$DOH" 2>/dev/null | sed 's/.*"data":"\(.*\)"/\1/' | awk '/^[0-9]+\.[0-9]+\.[0-9]+\.[0-9]+$/'
+    # DoH 的 JSON 里 Answer 对象字段顺序是 name,type,TTL,data，中间隔着 TTL，
+    # 旧正则 '"type":1,"data":"' 永远匹配不到。按 } 切开逐对象提取，与字段顺序无关。
+    tr '}' '\n' < "$DOH" 2>/dev/null | grep -E '"type":1([,}]|$)' \
+      | sed -n 's/.*"data":"\([0-9.]*\)".*/\1/p' \
+      | awk '/^[0-9]+\.[0-9]+\.[0-9]+\.[0-9]+$/'
     rm -f "$DOH"
   else
     doh_fail=$(( ${doh_fail:-0} + 1 ))
@@ -203,7 +211,9 @@ resolve6() {
     fi
     return 0
   fi
-  tr -d ' \n' < "$DOH" 2>/dev/null | grep -o '"type":28,"data":"[^"]*"' | cut -d'"' -f6
+  # 同 v4：按 } 切开逐个 Answer 对象取 type=28 的 data，不依赖字段相邻顺序
+  tr '}' '\n' < "$DOH" 2>/dev/null | grep -E '"type":28([,}]|$)' \
+    | sed -n 's/.*"data":"\([^"]*\)".*/\1/p'
   rm -f "$DOH"
 }
 
@@ -229,6 +239,9 @@ skip_ip() {
     127.*|0.0.0.0|'') return 0 ;;
     ::|::1) return 0 ;;
     fe8*|fe9*|fea*|feb*|fc??:*|fd??:*|ff??:*) return 0 ;;
+    # 198.18.0.0/15 是 RFC 2544 基准测试段，实际被 Clash/mihomo 当 fake-ip 池：
+    # 候选表曾被 49 条 198.18.x 灌满（gms/webview 的假地址），晋升后等于白封。
+    198.18.*|198.19.*) return 0 ;;
   esac
   echo "$1" | grep -Eq '^10\.|^192\.168\.|^169\.254\.|^172\.(1[6-9]|2[0-9]|3[01])\.|^100\.(6[4-9]|[7-9][0-9]|1[01][0-9]|12[0-7])\.' && return 0
   return 1
@@ -298,6 +311,9 @@ collect_ips() {
     v6ok=n
     [ "$IPV6_ENABLE" = 1 ] && [ "$IPV6_DOH" = 1 ] && have6 && v6ok=y
     v6_try=0; v6_chain=0; v6_abort=n
+    # 熔断阈值必须有缺省值：空值在设备 sh 的 [ ] 里等价 0，会让「连续 ≥0 次失败」恒成立，
+    # 首个域名 DoH 失败就放弃整轮 AAAA（实测 v6 规则长期只剩 1 条）。
+    V6_DOH_BREAK=$(cfg_num "${V6_DOH_BREAK:-5}" 5 1)
     # 不具备 DoH 条件时把告警复位为 na，避免历史 down/up 状态永久残留
     [ "$v6ok" = y ] || echo na > "$V6ALARM" 2>/dev/null
     for h in $DYNAMIC_DOMAINS; do
@@ -533,7 +549,9 @@ apply_rules() {
   v6d=$(grep -c ':' "$IPF" 2>/dev/null); v6d=${v6d:-0}
 
   # 记录上一轮命中再清零，日志里留下历史，便于判断静态 IP 是否过期
-  hi=$(ipw iptables -nvL $CO 2>/dev/null | awk '$1 > 0 && ($3 == "DROP" || $3 == "REJECT") {printf "%s:%s ", $NF, $1}')
+  # 第 9 列是 destination：legacy iptables 的 REJECT 行末列是 reject-with 文本，用 $NF 会记成
+  # "icmp-port-unreachable:126" 这种没有 IP 的废行，命中诊断等于没用。
+  hi=$(ipw iptables -nvL $CO 2>/dev/null | awk '$1 > 0 && ($3 == "DROP" || $3 == "REJECT") {printf "%s:%s ", $9, $1}')
   [ -n "$hi" ] && log "上轮命中: $hi"
 
   ipw iptables -F $CO 2>/dev/null; fco=$?
@@ -654,7 +672,7 @@ apply_rules() {
     echo "uid_rules=$u"
     echo "uid6_rules=$u6"
     echo "dyn_total=${dyn_total:-0}"
-    echo "dyn_sticky=$sticky"
+    echo "dyn_sticky=${sticky:-0}"
     echo "v6_dyn=$v6d"
     echo "detect=${DETECT_ENABLE:-0}"
   } > "$STAT"
@@ -781,7 +799,7 @@ start_loop() {
 }
 
 # ---- 主流程 ----
-command -v iptables >/dev/null 2>&1 || { log "找不到 iptables，退出"; exit 1; }
+command -v iptables >/dev/null 2>&1 || { log "找不到 iptables，退出"; MARK_END 1; exit 1; }
 
 n=0
 while [ "$(getprop sys.boot_completed)" != "1" ] && [ $n -lt 30 ]; do
@@ -875,21 +893,7 @@ else
   rm -f "$GPID"
 fi
 
-# ---- 音量键跳转（v1.4.3 起改为 action.sh 按需读键，不再常驻监听）----
-# 老版本会在这里 setsid 一个 ccb-volkey.sh 常驻 getevent。现在不起了：
-# 只有点「操作」按钮时才读一次按键，平时音量键不经过模块。
-# 从旧版升级上来时，这里按 cmdline 把可能还在跑的旧监听连同它的 getevent 收掉。
-p=$(cat "$VPID" 2>/dev/null)
-[ -n "$p" ] && kill -9 "$p" 2>/dev/null
-rm -f "$VPID"
-for d in /proc/[0-9]*; do
-  pp=${d#/proc/}
-  [ "$pp" = "$$" ] && continue
-  case "$(cat "$d/cmdline" 2>/dev/null | tr '\0' ' ')" in
-    *ccb-volkey.sh*) kill -9 "$pp" 2>/dev/null ;;
-  esac
-done
-rm -f /data/local/tmp/ccb-volkey.fifo
 
 # 单次模式（热加载/测试）在侦察处理完后再退出
-[ "$CCB_NO_LOOP" = 1 ] && exit 0
+if [ "$CCB_NO_LOOP" = 1 ]; then MARK_END 0; exit 0; fi
+MARK_END 0
