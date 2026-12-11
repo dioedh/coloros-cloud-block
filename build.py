@@ -44,11 +44,18 @@ def read_meta(src_dir):
 
 
 def collect(src_dir):
-    """列出要打进包的 (压缩内路径, 本地绝对路径)，按路径排序保证目录结构稳定。"""
+    """列出要打进包的 (压缩内路径, 本地绝对路径)，按路径排序保证目录结构稳定。
+
+    点开头的一律不进包：仓库根上的 .gitattributes / .gitignore、macOS 的 .DS_Store
+    都是版本控制或编辑器的元文件，不是模块本体。CI 在仓库根打包、本地在构建目录打包，
+    两边看到的文件集因此不同——放行它们会让发出去的包和本地验过的包不是同一个东西。
+    """
     files = []
     for root, dirs, names in os.walk(src_dir):
-        dirs[:] = sorted(d for d in dirs if d not in SKIP_DIRS)
+        dirs[:] = sorted(d for d in dirs if d not in SKIP_DIRS and not d.startswith('.'))
         for n in sorted(names):
+            if n.startswith('.'):
+                continue
             if n in SKIP_FILES:
                 continue
             if os.path.splitext(n)[1].lower() in SKIP_EXT:
